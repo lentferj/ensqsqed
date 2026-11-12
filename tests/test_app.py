@@ -22,6 +22,7 @@ import pytest
 
 from textual.widgets import DataTable, Label
 from vinsynlib.ui.confirm import ConfirmScreen
+from vinsynlib.ui.hints import KeyHints
 
 from sq import banks
 from sq import catalog as cat
@@ -93,6 +94,35 @@ class TestTheConfirmationsFitTheirDialog:
             assert prompt.region.width <= dialog.content_region.width
             assert prompt.region.right <= dialog.content_region.right
             assert prompt.region.height > 1, "the sentence is on more than one line"
+
+
+class TestTheLegendStaysCapped:
+    """The shared legend's cap is four lines; the stylesheet agrees.
+
+    At a hundred columns the whole legend fits in four lines and is shown
+    unchanged. Narrower, the widget cuts on hint boundaries and ends with
+    the MORE pointer, and the four-line CSS clamp lets that last line
+    through instead of clipping it the way the old three-line clamp did.
+    """
+
+    async def test_the_whole_legend_fits_at_a_hundred_columns(self, app):
+        async with app.run_test(size=(100, 24)) as pilot:
+            await pilot.pause()
+            hints = app.query_one(KeyHints)
+            text = str(hints.render())
+            assert 1 < len(text.split("\n")) <= 4
+            assert hints.size.height <= 4
+            assert "z undo" in text
+            assert "w write gate" in text
+
+    async def test_a_narrow_legend_ends_with_more(self, app):
+        async with app.run_test(size=(60, 24)) as pilot:
+            await pilot.pause()
+            hints = app.query_one(KeyHints)
+            lines = str(hints.render()).split("\n")
+            assert len(lines) == 4
+            assert lines[-1].endswith(KeyHints.MORE)
+            assert hints.size.height == 4
 
 
 class TestCursorIsSilent:

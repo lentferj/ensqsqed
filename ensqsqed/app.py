@@ -610,6 +610,13 @@ KEY_HINTS = _view_key(
     keys.legend(extras=WRITE_HINTS, favourites=True, channel=True, select=True)
 )
 
+# The family caps the legend and lets an app pick the cap. The default of
+# two lines is right for the canonical list, but this tool's is longer: at
+# a hundred columns it needs four, and a two-line cap would hide `z undo`,
+# `Z undo all` and `w write gate` behind the pointer. Four shows the whole
+# list at that width and still caps it on a narrow terminal.
+KeyHints.MAX_LINES = 4
+
 
 def wrap_blocks(blocks, width: int, sep: str = _SEP) -> str:
     """Pack hints into lines no wider than ``width``.
@@ -698,7 +705,11 @@ class EnsqsqedApp(App):
     #slot-table { width: 1fr; }
     DataTable { height: 1fr; }
     #detail { height: auto; padding: 0 1; border-top: solid $panel; }
-    KeyHints { max-height: 3; overflow-y: hidden; }
+    /* The widget caps itself at KeyHints.MAX_LINES (four, set beside
+       KEY_HINTS), so this only has to agree with that cap: a taller
+       clamp would add empty rows, a shorter one would clip the widget's
+       own last line. */
+    KeyHints { max-height: 4; overflow-y: hidden; }
     /* The ID is repeated or the rule never paints: an ID selector outranks
        a class, so a bare ``.refused`` was dead CSS and every refusal drew in
        the same grey as a success. Red and bold, the sibling rxved's shape,

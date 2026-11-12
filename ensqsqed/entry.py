@@ -35,13 +35,17 @@ import sys
 
 #: The minimum that has the API this project was written against.
 #:
-#: ``0.4.2`` is the version that added the shared modals (ConfirmScreen,
-#: ReportScreen, RatingFilterScreen, CategoryScreen, SearchScreen, ChoiceScreen),
-#: BusyGate/close_when_idle, UndoLog, KeyHints, and the canonical legend.
-MINIMUM = (0, 4, 2)
+#: ``0.4.4`` is the version that caps the shared legend at
+#: ``KeyHints.MAX_LINES`` and ends a truncated legend with the ``MORE``
+#: pointer; this app overrides the cap because its legend is longer (see
+#: ``KEY_HINTS`` in :mod:`ensqsqed.app`). ``0.4.2`` added the shared modals
+#: (ConfirmScreen, ReportScreen, RatingFilterScreen, CategoryScreen,
+#: SearchScreen, ChoiceScreen), BusyGate/close_when_idle, UndoLog, KeyHints,
+#: and the canonical legend.
+MINIMUM = (0, 4, 4)
 
 #: Where to get it; on PyPI since 0.2.0.
-SOURCE = "vinsynlib>=0.4.2"
+SOURCE = "vinsynlib>=0.4.4"
 
 
 def _release_parts(version: str, width: int) -> tuple[int, ...] | None:

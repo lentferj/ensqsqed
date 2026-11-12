@@ -13,7 +13,7 @@ dependencies = [
     "rich>=13",
     "textual>=0.40",
     "python-rtmidi>=1.4",
-    "vinsynlib>=0.4.2",
+    "vinsynlib>=0.4.4",
 ]
 
 [project.optional-dependencies]

@@ -110,5 +110,24 @@ def test_the_legend_matches_the_family() -> None:
     }, "\n".join(problems)
 
 
+def test_the_legend_caps_where_ensqsqed_needs_it() -> None:
+    """The family caps the legend; ensqsqed chooses four lines, deliberately.
+
+    The default of two is right for the canonical list, but this tool's is
+    longer: at a hundred columns it needs four, and a two-line cap would
+    hide the write path's `z undo`, `Z undo all` and `w write gate` behind
+    the pointer.
+    """
+    from vinsynlib.keys import LEGEND_SEPARATOR, wrap_blocks
+    from vinsynlib.ui.hints import KeyHints
+
+    assert KeyHints.MAX_LINES == 4
+    lines = wrap_blocks(KEY_HINTS, 100 - 2, LEGEND_SEPARATOR).split("\n")
+    assert len(lines) <= 4
+    shown = "\n".join(lines[:4])
+    for needle in ("z undo", "Z undo all", "w write gate"):
+        assert needle in shown, needle
+
+
 def test_the_vocabulary_is_declared() -> None:
     assert not conformance.check_terms(TERMS)
