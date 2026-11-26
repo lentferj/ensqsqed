@@ -21,7 +21,7 @@ import argparse
 import os
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from sq import banks
 from sq import catalog as cat
@@ -40,6 +40,7 @@ from vinsynlib.cli import (
     make_parser,
     validate_common,
 )
+from vinsynlib.render import progress
 from vinsynlib.spec import (
     EXIT_OK,
 )
@@ -426,6 +427,145 @@ def _cmd_db_dedupe(_device, args) -> None:
                 discarded += 1
                 print(f"discarded row {row.id}, merged into row {group.best.id}")
         print(f"discarded {discarded} row(s) across {resolved} group(s)")
+
+
+def _db_capture_slots(args) -> List[int]:
+    """The INT slots to read: every sound, or the named ones in slot order.
+
+    ``--slot`` repeats, and a slot named twice is still read once: the sweep
+    would otherwise store the same sound twice. The range is checked by the
+    argument's own type, before a port is opened.
+    """
+    named = getattr(args, "slot", None)
+    if not named:
+        return list(range(banks.SOUNDS_PER_GROUP))
+    return sorted(set(named))
+
+
+def _db_capture_annotations(args, slots: Sequence[int]) -> Dict[int, Any]:
+    """The INT favourites among ``slots``, read once before the sweep.
+
+    A capture copies a slot's favourite, rating, tags and note into the new
+    row; it does not keep the two stores in sync. Favourite numbers are
+    one-based (``INT:29`` is slot 28), hence ``slot + 1``. With no explicit
+    ``--favorites`` the user's real store is never opened; a path that does
+    not exist is not created just to find nothing in it.
+    """
+    from sq import favorites as favmod
+
+    path = getattr(args, "favorites", None)
+    if path is None:
+        return {}
+    if path != ":memory:" and not os.path.exists(path):
+        return {}
+    favorites = favmod.Favorites(path)  # explicit: never the default store
+    try:
+        found: Dict[int, Any] = {}
+        for slot in slots:
+            entry = favorites.get("INT", slot + 1)
+            if entry is not None:
+                found[slot] = entry
+        return found
+    finally:
+        favorites.close()
+
+
+def _db_skip(matches, policy: str):
+    """The full hit a discard policy skips on, or ``None`` to insert."""
+    if policy == "discard":
+        return next((match for match in matches if match.tier == "full"), None)
+    return None
+
+
+def _cmd_db_capture(device, args) -> int:
+    """Read INT sounds off the unit into the library. **This is a read.**
+
+    The SQ-R has no request for a sound by number, so each slot uses the
+    bridge's own single-sound backup read: select the slot, read the sound
+    now current. Nothing is stored on the unit and no write gate applies.
+    A slot that does not answer is named on stderr, leaves no row behind,
+    and does not stop the rest; the exit status reports it. The duplicate
+    policy is ``db-import``'s, and a hit against a row this sweep just
+    inserted is warned about like any other.
+    """
+    slots = _db_capture_slots(args)
+    policy = getattr(args, "dupe_policy", None) or "warn"
+    annotations = _db_capture_annotations(args, slots)
+    total = len(slots)
+    print(f"device: {total} INT sound(s) to capture")
+
+    def _progress(done: int) -> None:
+        """A light line every sixteen slots on the full sweep."""
+        if total < 16:
+            return
+        if done % 16 == 0 or done == total:
+            print(
+                progress("capturing INT sounds", done, total),
+                end="",
+                file=sys.stderr,
+            )
+        if done == total:
+            print(file=sys.stderr)
+
+    inserted = skipped = warned = 0
+    failed: List[Tuple[int, str]] = []
+    with _library_store(args) as library:
+        for done, slot in enumerate(slots, 1):
+            try:
+                record = bytes(device.backup_single_sound("INT", slot))
+                if len(record) != m.SOUND_BYTES:
+                    raise ValueError(
+                        f"expected {m.SOUND_BYTES} bytes, got {len(record)}"
+                    )
+            except Exception as exc:
+                # No bytes are invented for a silent or malformed slot; the
+                # other slots are independent of it.
+                message = f"cannot read INT slot {slot:03d}: {exc}"
+                failed.append((slot, message))
+                print(f"error: {message}", file=sys.stderr)
+                _progress(done)
+                continue
+            name = m.sound_name(record).rstrip()
+            matches = [] if policy == "bypass" else library.find_matches(record)
+            hit = _db_skip(matches, policy)
+            if hit is not None:
+                skipped += 1
+                print(
+                    f"  slot {slot:03d}  {name}  -> skip: "
+                    f"full (100% duplicate) of row {hit.row.id} "
+                    f'"{hit.row.name}"'
+                )
+                _progress(done)
+                continue
+            if policy == "warn":
+                for match in matches:
+                    _db_warning(slot, name, match)
+                    warned += 1
+            entry = annotations.get(slot)
+            row_id = library.insert_sound(
+                record,
+                source_kind="device",
+                source_path="",
+                source_slot=slot,
+                source_label="device",
+                favourite=entry is not None,
+                rating=0 if entry is None else entry.rating,
+                tags="" if entry is None else entry.tags,
+                note="" if entry is None else entry.note,
+            )
+            inserted += 1
+            print(f"  slot {slot:03d}  {name}  -> row {row_id}")
+            _progress(done)
+        held = library.count()
+    print(
+        f"\ndevice: inserted {inserted}, skipped {skipped} "
+        f"full duplicate(s), {warned} duplicate warning(s)"
+    )
+    if failed:
+        named = ", ".join(f"{slot:03d}" for slot, _message in failed)
+        print(f"{len(failed)} slot(s) could not be read: {named}")
+    print(f"library now holds {held} sound(s)")
+    return 1 if failed else 0
 
 
 def _cmd_fav(_device, args) -> None:
@@ -1501,6 +1641,17 @@ def _preset_slot(text: str) -> int:
     return value
 
 
+def _capture_slot(text: str) -> int:
+    """An INT sound slot, 0-79, as argparse wants it."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"slot {text!r} is not a number") from None
+    if not 0 <= value < banks.SOUNDS_PER_GROUP:
+        raise argparse.ArgumentTypeError(f"slot is 0-{banks.SOUNDS_PER_GROUP - 1}")
+    return value
+
+
 def _rating_stars(value: object, flag: str) -> int:
     try:
         stars = int(value)  # type: ignore[call-overload]
@@ -1588,6 +1739,7 @@ COMMANDS: Dict[str, Callable] = {
     "db-tag": _cmd_db_tag,
     "db-note": _cmd_db_note,
     "db-dedupe": _cmd_db_dedupe,
+    "db-capture": _cmd_db_capture,
     "status": _cmd_status,
     "hardware": _cmd_hardware,
     "config": _cmd_hardware,
@@ -2029,6 +2181,41 @@ def build_parser() -> argparse.ArgumentParser:
         help="sysex library database (default: beside the favourites database)",
     )
 
+    # db-capture
+    sp = sub.add_parser(
+        "db-capture", help="read INT sounds into the library (device read)"
+    )
+    sp.add_argument(
+        "--slot",
+        type=_capture_slot,
+        action="append",
+        metavar="N",
+        help="capture one INT slot (0-79); repeat for a subset",
+    )
+    policy = sp.add_mutually_exclusive_group()
+    policy.add_argument(
+        "--no-dupe-check",
+        dest="dupe_policy",
+        action="store_const",
+        const="bypass",
+        help="insert every sound, with no duplicate check or warning",
+    )
+    policy.add_argument(
+        "--discard",
+        dest="dupe_policy",
+        action="store_const",
+        const="discard",
+        help="silently skip a full duplicate (sound identical)",
+    )
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+    # The favourites path may follow the command as well as precede it.
+    _inherit(parser, sp, "favorites")
+
     return parser
 
 
@@ -2108,13 +2295,15 @@ def main(argv: Optional[List[str]] = None) -> int:
             raise SystemExit(f"error: {exc}")
 
     try:
-        COMMANDS[args.command](device, args)
+        result = COMMANDS[args.command](device, args)
     except (LookupError, TimeoutError, ValueError, RuntimeError, OSError) as exc:
         raise SystemExit(f"error: {exc}")
     finally:
         if device is not None:
             device.close()
-    return EXIT_OK
+    # Most commands report by printing and return ``None``; db-capture
+    # returns a status so a slot that failed to read can set exit code 1.
+    return EXIT_OK if result is None else result
 
 
 if __name__ == "__main__":

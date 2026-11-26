@@ -284,3 +284,14 @@ review phase.
   deletes nothing, discard merges annotations, counts add up, mutual
   exclusivity, offline classification); ruff/format/mypy/vulture
   clean; full suite **919 passed, 12 skipped**. Status: done.
+- 2026-11-26 — T6 CLI db-capture: model `opencode/hy4-flash-free`
+  (table model; available). `tests/test_cli_syxdb_capture.py`
+  14 passed (80-slot sweep, `--slot` subsets, self-matching duplicate
+  check, three policies, named-and-skipped slot failure with exit 1,
+  one-time annotation copy, no real store without `--favorites`).
+  Accepted deviation: per-slot reads go through the bridge's
+  `backup_single_sound` (select-then-read) rather than one
+  `read_internal_bank` dump, because only a per-slot read can name and
+  skip a failed slot; on hardware this selects each slot (audible,
+  stores nothing) — the same behaviour the existing backup flow has.
+  Suite **933 passed, 12 skipped**. Status: done.
