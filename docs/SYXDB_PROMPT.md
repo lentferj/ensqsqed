@@ -252,3 +252,10 @@ review phase.
   subagent front-loaded `find_matches`/`duplicate_groups` (T3's
   surface) alongside the store; T2/T3 still add their own pinned
   tests. Status: done.
+- 2026-11-26 — T2 fingerprints: model `opencode/beam-free`
+  (`deepseek-v4.1-flash-free` quota still exhausted; ladder applied).
+  `tests/test_syxdb_fingerprint.py` 19 passed (round-trips, exhaustive
+  204×8 bit walk, refusal); mask derivation documented against
+  `sq.messages` with the `NAME_CHARS * 7 == NAME_BYTES * 8`
+  cross-check; ruff/format/mypy clean; full suite **859 passed,
+  12 skipped**. Status: done.

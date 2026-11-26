@@ -116,20 +116,44 @@ _ORDERS = {
 
 
 # --- fingerprints -----------------------------------------------------------
+#
+# The sound name is sixteen 7-bit characters packed into fourteen bytes
+# starting at NAME_OFFSET (sq.messages.sound_name / encode_name; the .lib
+# importer rebuilds a record around that same offset). Clearing those
+# fourteen bytes makes the fingerprint ignore a rename. Everything below
+# is derived from sq.messages, so the protocol constants stay the single
+# source of truth; nothing repeats an offset or a size as a literal.
 
-#: The name occupies these bytes; they are cleared before hashing.
+#: First byte of the name field. Derived from sq.messages.NAME_OFFSET
+#: (specification section 4.2 / Note 3).
 NAME_MASK_START = m.NAME_OFFSET
+
+#: Number of bytes the name occupies. Derived from sq.messages.NAME_BYTES;
+#: sixteen characters at seven bits each is 112 bits, exactly these bytes
+#: (sq.messages.NAME_CHARS * 7 == sq.messages.NAME_BYTES * 8).
 NAME_MASK_BYTES = m.NAME_BYTES
 
-#: Bit-level view of the masked bytes, for the exhaustive-walk tests.
+#: Bit-level view of the masked bytes (NAME_MASK_BYTES * 8 bits), for the
+#: exhaustive-walk tests. The region starts at the first bit of the first
+#: name byte and covers the whole field.
 NAME_BITS: tuple[int, ...] = tuple(
     range(NAME_MASK_START * 8, (NAME_MASK_START + NAME_MASK_BYTES) * 8)
 )
+
+#: Alias for callers that name the masked region in bits. In v1 this is the
+#: same region as NAME_BITS: the sound name has no sub-byte fields, so the
+#: whole name bytes are cleared. (A preset name, in sq.presets, is sixteen
+#: separate bytes with a bit-7 decoration instead -- a different layout.)
 MASKED_BITS: tuple[int, ...] = NAME_BITS
 
 
 def masked_sound(record: bytes | Sequence[int]) -> bytes:
-    """The record with exactly the name bytes cleared."""
+    """The record with exactly the name bytes cleared to zero.
+
+    The record must be exactly SOUND_BYTES long, like the import path
+    requires: a short (or over-long) record is refused before any byte is
+    touched, and nothing is truncated.
+    """
     data = bytearray(_sound_bytes(record))
     for index in range(NAME_MASK_START, NAME_MASK_START + NAME_MASK_BYTES):
         data[index] = 0
@@ -137,12 +161,18 @@ def masked_sound(record: bytes | Sequence[int]) -> bytes:
 
 
 def sound_digest(record: bytes | Sequence[int]) -> str:
-    """SHA-256 hex over the record with the name bytes masked to zero."""
+    """SHA-256 hex over the record with the name bytes masked to zero.
+
+    Truncates nothing and refuses short (or over-long) records.
+    """
     return hashlib.sha256(masked_sound(record)).hexdigest()
 
 
 def full_digest(record: bytes | Sequence[int]) -> str:
-    """SHA-256 hex over the raw record."""
+    """SHA-256 hex over the raw record.
+
+    Truncates nothing and refuses short (or over-long) records.
+    """
     return hashlib.sha256(_sound_bytes(record)).hexdigest()
 
 
