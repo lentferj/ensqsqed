@@ -549,10 +549,7 @@ class SyxLibrary:
 
     def discard(self, record_id: int, *, merge_into: int | None = None) -> None:
         if merge_into is not None and merge_into == record_id:
-            raise ValueError(
-                f"cannot merge record {record_id} into itself; "
-                f"that would discard the row it merges into"
-            )
+            raise ValueError(f"cannot merge record {record_id} into itself")
         with self._db.transaction():
             if merge_into is None:
                 self._require(record_id)
@@ -636,6 +633,16 @@ def _record(row: sqlite3.Row) -> SyxRecord:
 
 
 def _tier(record_a: bytes, record_b: bytes) -> str:
+    """The tier of ``record_b`` against ``record_a``.
+
+    v1 has exactly one tier: ``duplicate_groups`` only pairs rows whose
+    ``sound_digest`` already agrees, so any pair handed here is the
+    same sound by construction. Checking that assumption here keeps the
+    constant honest instead of trusting every caller; a later kind of
+    masked comparison (the plan's decision 4) adds its own tier.
+    """
+    if sound_digest(record_a) != sound_digest(record_b):
+        raise ValueError("_tier was handed two different sounds")
     return "full"
 
 

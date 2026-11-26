@@ -259,3 +259,16 @@ review phase.
   `sq.messages` with the `NAME_CHARS * 7 == NAME_BYTES * 8`
   cross-check; ruff/format/mypy clean; full suite **859 passed,
   12 skipped**. Status: done.
+- 2026-11-26 — T3 duplicate API: model `opencode/beam-free`
+  (`deepseek-v4.1-flash-free` failed/unavailable twice; ladder rule
+  applied). `tests/test_syxdb_duplicates.py` 36 passed (tiers,
+  name-differs-but-full, merge semantics, survivor tie-breaks,
+  report-shaped grouping); orchestrator fix: `_tier` now checks the
+  digest-equality assumption it makes instead of leaving dead
+  parameters (the sibling's `56c459d` vulture lesson) — flagged by
+  `make audit-dead`. Suite **895 passed, 12 skipped**; W0 wave gate
+  green after two environment-level fixes on master's own account:
+  `requirements-dev.txt` bumped `virtualenv` 21.14.12 → 21.14.13 for
+  advisory PYSEC-2026-4402 (commit `ad444cb`), and the venv's
+  `virtualenv` upgraded to match. `make check` fully green. Status:
+  done. **W0 complete.**
