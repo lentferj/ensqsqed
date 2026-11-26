@@ -333,3 +333,15 @@ review phase.
   import/capture; the modal's keys live in its own BINDINGS (like
   every screen module) rather than the capped main legend — checked
   deliberate. ruff/format/mypy/vulture clean. Status: done.
+- 2026-11-27 — T12 TUI library → unit: model
+  `opencode-go/beam-free`. `tests/test_library_ui_send.py` 6 passed
+  (landing/read-back, unarmed refusal, real names reach the writer,
+  filtered rows only, store unchanged, permanent-store toggle);
+  app.py diff is glue only (confirmations + the existing
+  `_import_worker` with a reporting branch for mode "library" — no
+  second writer). Accepted deviation: the ambiguous-selection
+  fallback opens the existing SingleImportScreen without pre-filled
+  assignments (import_single.py exposes no prefill API and was
+  outside the allowlist); per-slot mapping is fully served by the
+  CLI's `--sound ID=DST`. Flagged for the review phase.
+  Status: done.

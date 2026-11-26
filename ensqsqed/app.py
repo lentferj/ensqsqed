@@ -902,6 +902,10 @@ class EnsqsqedApp(App):
         #: that rereads the bank after a write reports back through this,
         #: and a screen that has already closed is ``None``.
         self._single_import_screen: Optional[SingleImportScreen] = None
+        #: The library browser that handed a send off, if one is open, so the
+        #: worker's report can land on its own status line rather than only
+        #: on the app's backdrop.
+        self._library_send_screen: Any = None
         #: The source behind the open single-sound map, for preview sends.
         self._single_import_source: Optional[importer.ImportSource] = None
         self._active_editor: Optional[EditorScreen] = None
@@ -4893,6 +4897,127 @@ class EnsqsqedApp(App):
         )
         self.push_screen(screen)
 
+    def library_send(
+        self,
+        screen: Any,
+        writes: Dict[int, bytes],
+        *,
+        store_permanently: bool = False,
+    ) -> None:
+        """Hand-off from the library browser: reuse the existing send flow.
+
+        The library has already built the slot map and checked the gate on
+        the main thread; this runs the same two confirmations and the same
+        worker (``send_sound_slots`` / ``store_sound_slots``) the file
+        import uses.  No second writer is introduced.
+        """
+        if not writes:
+            return
+        if not self._gate.armed:
+            message = self._gate.refuse("the send")
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=True)
+            self.notify_status(message, refused=True)
+            return
+        self._library_send_screen = screen
+        self.push_screen(
+            ConfirmScreen(
+                f"Write {len(writes)} sound(s) into Internal (RAM) at "
+                f"slots {', '.join(f'{slot:02d}' for slot in sorted(writes))}?",
+                confirm="Write",
+                cancel="Cancel",
+                danger=True,
+            ),
+            lambda ok: self._library_send_confirm(writes, ok, store_permanently),
+        )
+
+    def _library_send_confirm(
+        self,
+        writes: Dict[int, bytes],
+        ok: Optional[bool],
+        store_permanently: bool,
+    ) -> None:
+        if not ok:
+            self._library_send_screen = None
+            return
+        self.push_screen(
+            ConfirmScreen(
+                f"Really overwrite those {len(writes)} slot(s) in "
+                f"Internal (RAM)? This cannot be undone.",
+                confirm="Overwrite",
+                cancel="Cancel",
+                danger=True,
+            ),
+            lambda ok2: self._library_send_go(writes, ok2, store_permanently),
+        )
+
+    def _library_send_go(
+        self,
+        writes: Dict[int, bytes],
+        ok: Optional[bool],
+        store_permanently: bool,
+    ) -> None:
+        screen = getattr(self, "_library_send_screen", None)
+        if not ok:
+            self._library_send_screen = None
+            return
+        if not self._gate.armed:
+            message = self._gate.refuse("the send")
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=True)
+            self.notify_status(message, refused=True)
+            self._library_send_screen = None
+            return
+        if not hasattr(self.device, "send_sound_slots"):
+            message = "send not sent: this device has no sound-write path"
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=True)
+            self.notify_status(message, refused=True)
+            self._library_send_screen = None
+            return
+        if store_permanently and not hasattr(self.device, "store_sound_slots"):
+            message = "send not stored: this device has no permanent-save path"
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=True)
+            self.notify_status(message, refused=True)
+            self._library_send_screen = None
+            return
+        if not self._exchange.acquire(blocking=False):
+            message = "send: busy"
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=True)
+            self.notify_status(message, refused=True)
+            self._library_send_screen = None
+            return
+        what = "Sending and storing" if store_permanently else "Sending"
+        self._wait_screen = WaitScreen(
+            f"{what} {len(writes)} sound(s) to Internal (RAM)…"
+        )
+        self.push_screen(self._wait_screen)
+        self._import_worker("library", "INT", writes, None, store_permanently)
+
+    def library_open_single_import(self, screen: Any, records: list) -> None:
+        """Hand off an ambiguous selection to the existing single-slot map."""
+        from sq import importer as _importer
+
+        sounds = [
+            _importer.SourceSound(
+                index=index,
+                name=getattr(row, "name", f"record {index}"),
+                raw=row.record,
+            )
+            for index, row in enumerate(records)
+        ]
+        source = _importer.ImportSource(
+            path="library", sounds=sounds, device=None, kinds=("syx",)
+        )
+        self._import_single_start(source)
+
     # --- importing ----------------------------------------------------------
 
     def action_import(self) -> None:
@@ -5552,7 +5677,7 @@ class EnsqsqedApp(App):
             store_permanently,
         )
 
-    def _import_done(
+    def _import_done(  # noqa: C901
         self,
         mode: str,
         target: str,
@@ -5572,9 +5697,36 @@ class EnsqsqedApp(App):
         if failure is not None:
             self._pop_wait()
             self.notify_status(f"import not sent: {failure}", refused=True)
+            screen = getattr(self, "_library_send_screen", None)
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(f"import not sent: {failure}", refused=True)
+            self._library_send_screen = None
             return
         verified = getattr(result, "verified", False)
-        diffs = getattr(result, "diff_slots", ())
+        diffs = getattr(result, "diff_slots", ()) or ()
+        if mode == "library":
+            self._pop_wait()
+            if verified and not diffs:
+                if store_permanently:
+                    message = "stored and verified in Internal (RAM)"
+                else:
+                    message = "sent to Internal (RAM) (verified)"
+            elif store_permanently:
+                message = (
+                    "sent, but the permanent store did not verify in Internal (RAM)"
+                )
+            else:
+                message = "sent to Internal (RAM); read-back differs"
+            if diffs:
+                message += f"; {len(diffs)} slot(s) differ"
+            self.notify_status(message)
+            screen = getattr(self, "_library_send_screen", None)
+            if screen is not None:
+                with contextlib.suppress(Exception):
+                    screen._say(message, refused=bool(diffs))
+            self._library_send_screen = None
+            return
         if mode == "bank":
             self._pop_wait()
             if verified:

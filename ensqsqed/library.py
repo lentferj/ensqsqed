@@ -37,7 +37,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Input, Label, Static
+from textual.widgets import Checkbox, DataTable, Input, Label, Static
 
 from ensqsqed.choices import ChoicePicker
 from ensqsqed.file_picker import FilePickerScreen
@@ -207,6 +207,7 @@ class LibraryScreen(ModalScreen[None]):
         Binding("I", "import_from_file", "Import"),
         Binding("c", "capture_from_device", "Capture"),
         Binding("D", "dedupe", "Dedupe"),
+        Binding("i", "send", "Send"),
         Binding("w", "toggle_write_gate", "Write gate"),
         Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
@@ -260,6 +261,7 @@ class LibraryScreen(ModalScreen[None]):
         self._dedupe_index: int = 0
         self._dedupe_kept: int = 0
         self._dedupe_discarded: int = 0
+        self._store_permanently: bool = False
 
     # --- accessors ---------------------------------------------------------
 
@@ -271,6 +273,10 @@ class LibraryScreen(ModalScreen[None]):
     def write_gate(self) -> Any:
         return self._write_gate
 
+    @property
+    def store_permanently(self) -> bool:
+        return self._store_permanently
+
     # --- layout -----------------------------------------------------------
 
     def compose(self) -> ComposeResult:
@@ -278,11 +284,16 @@ class LibraryScreen(ModalScreen[None]):
             yield Label("[b]Library[/b]  [dim]· imported sounds[/dim]")
             yield DataTable(id="library-table", cursor_type="row", zebra_stripes=True)
             yield Static("", classes="detail", id="library-detail", markup=False)
+            yield Checkbox(
+                "Store permanently (SAVE SOUND x3)",
+                value=False,
+                id="store-permanently",
+            )
             yield Static("", classes="status", id="library-status")
             yield Static(
                 "f fav · * rating · t tags · n note · / search · V rating filter · "
-                "v view · s sort · I import · c capture · w gate · E erase · "
-                "esc close",
+                "v view · s sort · I import · c capture · i send · w gate · "
+                "E erase · esc close",
                 classes="hint",
                 markup=False,
             )
@@ -1106,6 +1117,61 @@ class LibraryScreen(ModalScreen[None]):
                 f"{processed} of {total_groups} group(s)"
             )
         self._say(message)
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id == "store-permanently":
+            self._store_permanently = bool(event.value)
+
+    def action_send(self) -> None:
+        """``i``: send the filtered selection to the unit via the existing flow."""
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
+        rows = list(self._rows)
+        if not rows:
+            self._say("nothing to send", refused=True)
+            return
+        gate = self._write_gate
+        if not isinstance(gate, EditGate) or not gate.armed:
+            message = (
+                gate.refuse("the send")
+                if isinstance(gate, EditGate)
+                else "write gate locked — press w to arm it"
+            )
+            self._say(message, refused=True)
+            return
+        # Try a plain whole-selection send with default destinations.
+        from sq import banks as _banks
+
+        writes: dict[int, bytes] = {}
+        seen_dsts: set[int] = set()
+        valid = True
+        for row in rows:
+            slot = row.source_slot
+            if not isinstance(slot, int) or not (0 <= slot < _banks.SOUNDS_PER_GROUP):
+                valid = False
+                break
+            if slot in seen_dsts:
+                valid = False
+                break
+            seen_dsts.add(slot)
+            writes[slot] = bytes(row.record)
+        app = getattr(self, "app", None)
+        if app is None:
+            self._say("send needs an app", refused=True)
+            return
+        if valid and writes:
+            app.library_send(
+                self,
+                writes,
+                store_permanently=self._store_permanently,
+            )
+            return
+        # Fall back to the existing single-slot mapping screen.
+        app.library_open_single_import(self, rows)
+
+    # Alias for callers/tests that name the action after the plan wording.
+    action_send_selection = action_send
 
     def action_close(self) -> None:
         if self._chain_live:
