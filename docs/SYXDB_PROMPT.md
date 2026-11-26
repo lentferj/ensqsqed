@@ -278,3 +278,9 @@ review phase.
   dry-run-creates-nothing, invalid regex, annotation ids); ruff/
   format/mypy/vulture clean; full suite **913 passed, 12 skipped**.
   Status: done.
+- 2026-11-26 — T5 CLI db-dedupe: model `opencode-go/beam-free`
+  (`opencode/beam-free` quota exhausted at session start; ladder step
+  3 applied). `tests/test_cli_syxdb_dedupe.py` 6 passed (report
+  deletes nothing, discard merges annotations, counts add up, mutual
+  exclusivity, offline classification); ruff/format/mypy/vulture
+  clean; full suite **919 passed, 12 skipped**. Status: done.

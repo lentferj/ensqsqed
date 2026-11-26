@@ -385,6 +385,49 @@ def _cmd_db_note(_device, args) -> None:
     print(f"noted row {args.id}")
 
 
+def _cmd_db_dedupe(_device, args) -> None:
+    """Scan stored content for duplicates. Offline."""
+    from vinsynlib.favorites import rating_cell
+
+    mode = "discard" if getattr(args, "discard", False) else "report"
+    with _library_store(args) as library:
+        groups = library.duplicate_groups()
+        if not groups:
+            print("no duplicates")
+            if mode == "discard":
+                print("discarded 0 row(s)")
+            return
+        # Report every group first, in both modes.
+        for group in groups:
+            rows = [group.best] + [row for row, _ in group.others]
+            names = library.display_names(rows)
+            best_name = names[group.best.id]
+            stars = rating_cell(group.best.rating)
+            fav = "♥" if group.best.favourite else ""
+            print(f"group: sound digest {group.digest[:12]}")
+            best_line = f"  best  {group.best.id}  {best_name}  {stars}  {fav}"
+            print(best_line.rstrip())
+            for row, tier in group.others:
+                text = f"{tier} (100% duplicate)"
+                if tier == "full" and row.name != group.best.name:
+                    text += "; names differ"
+                print(f"  {row.id}  {row.name}  {text}")
+
+        if mode == "report":
+            return
+
+        # --discard: auto policy, every non-best row merged into the best.
+        discarded = 0
+        resolved = 0
+        for group in groups:
+            resolved += 1
+            for row, _tier in group.others:
+                library.discard(row.id, merge_into=group.best.id)
+                discarded += 1
+                print(f"discarded row {row.id}, merged into row {group.best.id}")
+        print(f"discarded {discarded} row(s) across {resolved} group(s)")
+
+
 def _cmd_fav(_device, args) -> None:
     """The favourites database."""
     favorites = _favorites(args)
@@ -1515,6 +1558,7 @@ OFFLINE = {
     "db-rate",
     "db-tag",
     "db-note",
+    "db-dedupe",
 }
 
 
@@ -1543,6 +1587,7 @@ COMMANDS: Dict[str, Callable] = {
     "db-rate": _cmd_db_rate,
     "db-tag": _cmd_db_tag,
     "db-note": _cmd_db_note,
+    "db-dedupe": _cmd_db_dedupe,
     "status": _cmd_status,
     "hardware": _cmd_hardware,
     "config": _cmd_hardware,
@@ -1953,6 +1998,30 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("db-note", help="replace a library row's note (offline)")
     sp.add_argument("id", type=int, metavar="ID")
     sp.add_argument("note", metavar="TEXT")
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-dedupe
+    sp = sub.add_parser(
+        "db-dedupe", help="scan the sysex library for duplicates (offline)"
+    )
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--report",
+        action="store_true",
+        default=False,
+        help="list duplicate groups only; delete nothing (default)",
+    )
+    mode.add_argument(
+        "--discard",
+        action="store_true",
+        default=False,
+        help="discard every non-best row, merging annotations into the best",
+    )
     sp.add_argument(
         "--db",
         default=None,
