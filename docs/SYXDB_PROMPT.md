@@ -240,6 +240,15 @@ review phase.
 
 ## Run log (append-only)
 
-- (to be written by the orchestrator: run start date, baseline counts
-  from `master`, branch creation, and one entry per task per the
-  Resumability rule above)
+- 2026-11-26 — run started by the orchestrator. Baseline from `master`:
+  **787 passed, 12 skipped** (`pytest -q`, 316 s). Branch `sysex-db`
+  already carries the plan commits (`ea99c02`, `53976f7`).
+- 2026-11-26 — T1 library store: model `opencode/beam-free`
+  (`opencode/deepseek-v4.1-flash-free` refused at session start —
+  "Free usage limit reached"; fallback ladder step 2 applied).
+  `tests/test_syxdb.py` 53 passed; ruff/format/mypy clean; full suite
+  **840 passed, 12 skipped**. Name mask derived from
+  `sq.messages.NAME_OFFSET`/`NAME_BYTES`, no hardcoded offsets. The
+  subagent front-loaded `find_matches`/`duplicate_groups` (T3's
+  surface) alongside the store; T2/T3 still add their own pinned
+  tests. Status: done.
