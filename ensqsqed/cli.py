@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
@@ -44,6 +45,12 @@ from vinsynlib.spec import (
 )
 
 __all__ = ["main", "build_parser"]
+
+
+def _usage(msg: str) -> None:
+    """Refuse a command line before anything is stored, with exit code 2."""
+    print(f"error: {msg}", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def _table(rows: Sequence[Sequence[str]], headers: Sequence[str]) -> str:
@@ -166,6 +173,216 @@ def _favorites(args):
     from sq import favorites as favmod
 
     return favmod.Favorites(getattr(args, "favorites", None))
+
+
+def _library_store(args, *, create: bool = True):
+    """The library at ``--db``, or beside the favourites store.
+
+    A dry run asks for ``create=False``: if the file is not there yet there
+    is nothing to compare against and nothing should be written, so the
+    comparison runs against an empty in-memory store instead.
+    """
+    import contextlib as _contextlib
+
+    from sq import syxdb
+
+    path = getattr(args, "db", None) or syxdb.default_path()
+    if not create and path != ":memory:" and not os.path.exists(path):
+        library = syxdb.SyxLibrary(":memory:")
+    else:
+        library = syxdb.SyxLibrary(path)
+
+    @_contextlib.contextmanager
+    def _close():
+        try:
+            yield library
+        finally:
+            library.close()
+
+    return _close()
+
+
+def _db_warning(slot: int, name: str, match) -> None:
+    """One loud line naming the stored row, its name and the tier."""
+
+    text = f"{match.tier} (100% duplicate)"
+    if getattr(match, "names_differ", False):
+        text += "; names differ"
+    print(
+        f'warning: slot {slot:03d} "{name}" matches row '
+        f'{match.row.id} "{match.row.name}": {text}',
+        file=sys.stderr,
+    )
+
+
+def _db_import_source(library, args, source, policy, group=None) -> None:
+    """Import one file's sounds, reporting each record's fate."""
+
+    source_kind = source.kinds[0] if getattr(source, "kinds", None) else ""
+    source_label = group if group is not None else os.path.basename(source.path)
+    print(f"{source.path}: {source.summary()}")
+    inserted = 0
+    skipped = 0
+    warned = 0
+    for sound in source.sounds:
+        matches = [] if policy == "bypass" else library.find_matches(sound.raw)
+        skipped_hit = None
+        if policy == "discard":
+            for match in matches:
+                if match.tier == "full":
+                    skipped_hit = match
+                    break
+        if skipped_hit is not None:
+            skipped += 1
+            print(
+                f"  slot {sound.index:03d}  {sound.name}  -> skip: "
+                f"full (100% duplicate) of row {skipped_hit.row.id} "
+                f'"{skipped_hit.row.name}"'
+            )
+            continue
+        if policy == "warn":
+            for match in matches:
+                _db_warning(sound.index, sound.name, match)
+                warned += 1
+        if getattr(args, "dry_run", False):
+            print(f"  slot {sound.index:03d}  {sound.name}  -> would insert")
+            inserted += 1
+            continue
+        row_id = library.insert_sound(
+            sound.raw,
+            source_kind=source_kind,
+            source_path=source.path,
+            source_slot=sound.index,
+            source_label=source_label,
+        )
+        inserted += 1
+        print(f"  slot {sound.index:03d}  {sound.name}  -> row {row_id}")
+    verb = "would insert" if getattr(args, "dry_run", False) else "inserted"
+    print(
+        f"\\n{source.path}: {verb} {inserted}, skipped {skipped} "
+        f"full duplicate(s), {warned} duplicate warning(s)"
+    )
+
+
+def _cmd_db_import(_device, args) -> int:
+    """Import sounds from files into the sysex library. Offline."""
+    from sq import banks
+    from sq import importer
+
+    group = getattr(args, "group", None)
+    if group is not None and group not in banks.group_ids():
+        _usage(
+            f"group {group!r} is not available; "
+            f"available group(s): {', '.join(banks.group_ids())}"
+        )
+
+    sources = []
+    for path in args.files:
+        try:
+            sources.append(importer.read_import(path))
+        except Exception as exc:
+            raise SystemExit(f"error: cannot read {path}: {exc}") from None
+
+    policy = getattr(args, "dupe_policy", None) or "warn"
+    with _library_store(args, create=not getattr(args, "dry_run", False)) as library:
+        for source in sources:
+            _db_import_source(library, args, source, policy, group)
+        if not getattr(args, "dry_run", False):
+            print(f"\\nlibrary now holds {library.count()} sound(s)")
+    return 0
+
+
+def _cmd_db_list(_device, args) -> None:
+    """List or search the sysex library. Offline."""
+    from vinsynlib.favorites import rating_cell
+
+    at_least = (
+        None
+        if args.rating_at_least is None
+        else _rating_stars(args.rating_at_least, "--rating-at-least")
+    )
+    exactly = (
+        None
+        if args.rating_exactly is None
+        else _rating_stars(args.rating_exactly, "--rating-exactly")
+    )
+    with _library_store(args) as library:
+        rows = library.list_records(
+            search=args.search,
+            favourites_only=bool(args.favs),
+            rating_equal=exactly,
+            rating_at_least=at_least,
+            order=args.order,
+            inactive=args.inactive,
+        )
+        if not rows:
+            print("no library records", file=sys.stderr)
+            return
+        names = library.display_names(rows)
+    table_rows = []
+    for row in rows:
+        source = " ".join(part for part in (row.source_kind, row.source_label) if part)
+        if row.source_slot is not None:
+            source += f" {row.source_slot:03d}"
+        shown = names[row.id] + ("" if row.active else " (hidden)")
+        table_rows.append(
+            [
+                str(row.id),
+                shown,
+                rating_cell(row.rating),
+                "♥" if row.favourite else "",
+                source,
+                row.sound_digest[:12],
+            ]
+        )
+    print(
+        _table(
+            table_rows,
+            ["id", "name", "rating", "fav", "source", "digest"],
+        )
+    )
+
+
+def _db_record(library, record_id: int):
+
+    stored = library.get(record_id)
+    if stored is None:
+        raise SystemExit(f"error: no library record with id {record_id}")
+    return stored
+
+
+def _cmd_db_fav(_device, args) -> None:
+    """Toggle a library row's favourite flag. Offline."""
+    with _library_store(args) as library:
+        _db_record(library, args.id)
+        favourite = library.toggle_favourite(args.id)
+    state = "a favourite" if favourite else "not a favourite"
+    print(f"row {args.id} is {state}")
+
+
+def _cmd_db_rate(_device, args) -> None:
+    """Rate a library row 0-5. Offline."""
+    stars = _rating_stars(args.stars, "STARS")
+    with _library_store(args) as library:
+        _db_record(library, args.id)
+        library.set_rating(args.id, stars)
+    print(f"rated row {args.id} {stars}")
+
+
+def _cmd_db_tag(_device, args) -> None:
+    """Replace a library row's tags. Offline."""
+    with _library_store(args) as library:
+        _db_record(library, args.id)
+        library.set_tags(args.id, args.tags)
+    print(f"tagged row {args.id}")
+
+
+def _cmd_db_note(_device, args) -> None:
+    """Replace a library row's note. Offline."""
+    with _library_store(args) as library:
+        _db_record(library, args.id)
+        library.set_note(args.id, args.note)
+    print(f"noted row {args.id}")
 
 
 def _cmd_fav(_device, args) -> None:
@@ -1292,6 +1509,12 @@ OFFLINE = {
     "favorites",
     "tags",
     "read",
+    "db-import",
+    "db-list",
+    "db-fav",
+    "db-rate",
+    "db-tag",
+    "db-note",
 }
 
 
@@ -1314,6 +1537,12 @@ COMMANDS: Dict[str, Callable] = {
     "reach": _cmd_select,
     "read": _cmd_read,
     "syx": _cmd_read,
+    "db-import": _cmd_db_import,
+    "db-list": _cmd_db_list,
+    "db-fav": _cmd_db_fav,
+    "db-rate": _cmd_db_rate,
+    "db-tag": _cmd_db_tag,
+    "db-note": _cmd_db_note,
     "status": _cmd_status,
     "hardware": _cmd_hardware,
     "config": _cmd_hardware,
@@ -1607,6 +1836,130 @@ def build_parser() -> argparse.ArgumentParser:
     # The gate may follow the command as well as precede it.
     _inherit(parser, sp, "yes")
 
+    # db-import
+    sp = sub.add_parser(
+        "db-import", help="import sounds from files into the sysex library (offline)"
+    )
+    sp.add_argument("files", nargs="+", metavar="FILE")
+    sp.add_argument(
+        "--group", default=None, metavar="G", help="select one source group"
+    )
+    policy = sp.add_mutually_exclusive_group()
+    policy.add_argument(
+        "--no-dupe-check",
+        dest="dupe_policy",
+        action="store_const",
+        const="bypass",
+        help="insert every sound, with no duplicate check or warning",
+    )
+    policy.add_argument(
+        "--discard",
+        dest="dupe_policy",
+        action="store_const",
+        const="discard",
+        help="silently skip a full duplicate (sound identical)",
+    )
+    sp.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="list what would be inserted or skipped; store nothing",
+    )
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-list
+    sp = sub.add_parser("db-list", help="list or search the sysex library (offline)")
+    sp.add_argument(
+        "--search",
+        default=None,
+        metavar="RE",
+        help="regular expression matched against the stored name",
+    )
+    sp.add_argument(
+        "--favs", action="store_true", default=False, help="only favourites"
+    )
+    sp.add_argument(
+        "--rating-at-least",
+        type=int,
+        default=None,
+        metavar="0-5",
+        help="only rows rated this many stars or more",
+    )
+    sp.add_argument(
+        "--rating-exactly",
+        type=int,
+        default=None,
+        metavar="0-5",
+        help="only rows rated exactly this many stars",
+    )
+    sp.add_argument(
+        "--order",
+        default="id",
+        choices=["id", "name", "rating", "added"],
+        help="sort order (default: id)",
+    )
+    sp.add_argument(
+        "--inactive",
+        action="store_true",
+        default=False,
+        help="also show soft-hidden rows",
+    )
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-fav
+    sp = sub.add_parser(
+        "db-fav", help="toggle a library row's favourite flag (offline)"
+    )
+    sp.add_argument("id", type=int, metavar="ID")
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-rate
+    sp = sub.add_parser("db-rate", help="rate a library row 0-5 (offline)")
+    sp.add_argument("id", type=int, metavar="ID")
+    sp.add_argument("stars", type=int, metavar="STARS")
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-tag
+    sp = sub.add_parser("db-tag", help="replace a library row's tags (offline)")
+    sp.add_argument("id", type=int, metavar="ID")
+    sp.add_argument("tags", metavar="TAGS")
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
+    # db-note
+    sp = sub.add_parser("db-note", help="replace a library row's note (offline)")
+    sp.add_argument("id", type=int, metavar="ID")
+    sp.add_argument("note", metavar="TEXT")
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+
     return parser
 
 
@@ -1629,6 +1982,16 @@ def _connect(args, config_path: str, channel: int) -> b.SqBridge:
         scan=args.scan,
         on_try=lambda n: print(f"  probing {n}...", file=sys.stderr),
     )
+
+
+def _needs_device(args) -> bool:
+    """Whether this invocation must open the unit."""
+    return getattr(args, "command", None) not in OFFLINE
+
+
+def _writes(args) -> bool:
+    """True for commands that change the unit."""
+    return False
 
 
 def main(argv: Optional[List[str]] = None) -> int:

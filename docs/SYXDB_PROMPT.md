@@ -272,3 +272,9 @@ review phase.
   advisory PYSEC-2026-4402 (commit `ad444cb`), and the venv's
   `virtualenv` upgraded to match. `make check` fully green. Status:
   done. **W0 complete.**
+- 2026-11-26 — T4 CLI db-import/db-list/annotations: model
+  `opencode/beam-free` (ladder; deepseek quota still exhausted).
+  `tests/test_cli_syxdb.py` 18 passed (round-trip, policy flags,
+  dry-run-creates-nothing, invalid regex, annotation ids); ruff/
+  format/mypy/vulture clean; full suite **913 passed, 12 skipped**.
+  Status: done.
