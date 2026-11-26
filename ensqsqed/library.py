@@ -32,6 +32,7 @@ import os
 import time
 from typing import Any, Callable, Optional
 
+from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -41,7 +42,9 @@ from textual.widgets import DataTable, Input, Label, Static
 from ensqsqed.choices import ChoicePicker
 from ensqsqed.file_picker import FilePickerScreen
 from ensqsqed.gate import EditGate
+from sq import banks as sq_banks
 from sq import importer as sq_importer
+from sq import messages as sq_messages
 from sq.syxdb import SyxLibrary, SyxRecord
 from vinsynlib.favorites import rating_cell
 from vinsynlib.ui.confirm import ConfirmScreen as _BaseConfirmScreen
@@ -147,6 +150,33 @@ class _PromptScreen(ModalScreen[Optional[str]]):
         self.dismiss(None)
 
 
+class _CapturedSound:
+    """One INT slot's bytes, with the annotations copied for its new row.
+
+    The shape is the import runner's ``sound`` shape -- ``raw``, ``index``
+    and ``name`` -- so capture can use the same duplicate-policy chain T9
+    built. The annotation is a snapshot of the favourites entry, not a link
+    to it.
+    """
+
+    def __init__(self, index: int, raw: bytes, annotation: Any) -> None:
+        self.index = index
+        self.raw = raw
+        self.name = sq_messages.sound_name(raw).rstrip()
+        self.annotation = annotation
+
+
+class _CapturedSource:
+    """The import runner's source shape, filled after a device read."""
+
+    kinds = ["device"]
+    path = ""
+    label = "device"
+
+    def __init__(self, sounds: list[_CapturedSound]) -> None:
+        self.sounds = sounds
+
+
 class LibraryScreen(ModalScreen[None]):
     """A modal browser over the sysex library."""
 
@@ -175,6 +205,7 @@ class LibraryScreen(ModalScreen[None]):
         Binding("v", "cycle_view", "View"),
         Binding("s", "sort_cycle", "Sort"),
         Binding("I", "import_from_file", "Import"),
+        Binding("c", "capture_from_device", "Capture"),
         Binding("w", "toggle_write_gate", "Write gate"),
         Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
@@ -219,6 +250,9 @@ class LibraryScreen(ModalScreen[None]):
         self._import_index: int = 0
         self._import_inserted: int = 0
         self._import_skipped: int = 0
+        self._capture_token: Optional[object] = None
+        self._capture_active = False
+        self._capture_failures: list[str] = []
 
     # --- accessors ---------------------------------------------------------
 
@@ -240,7 +274,8 @@ class LibraryScreen(ModalScreen[None]):
             yield Static("", classes="status", id="library-status")
             yield Static(
                 "f fav · * rating · t tags · n note · / search · V rating filter · "
-                "v view · s sort · w gate · E erase · esc close",
+                "v view · s sort · I import · c capture · w gate · E erase · "
+                "esc close",
                 classes="hint",
                 markup=False,
             )
@@ -522,8 +557,179 @@ class LibraryScreen(ModalScreen[None]):
 
     def _token_ok(self, token: object) -> bool:
         return token is not None and (
-            token is self._chain_token or token is self._import_token
+            token is self._chain_token
+            or token is self._import_token
+            or token is self._capture_token
         )
+
+    # --- device capture ----------------------------------------------------
+
+    def _capture_busy(self) -> bool:
+        """Whether a device exchange is pending or in flight right now.
+
+        Checked twice: once when ``c`` is pressed and again when the policy
+        dialog closes, because a device action can start while the user is
+        choosing. The injected callback is the app's own ``_busy``; the
+        gate and the exchange are the same objects the app's workers use.
+        """
+        check = self._is_busy
+        if callable(check):
+            try:
+                if check():
+                    return True
+            except Exception:  # a broken injected check refuses, not crashes
+                return True
+        if self._exchange is not None and self._exchange.locked():
+            return True
+        gate = self._busy_gate
+        return gate is not None and (gate.check() is not None or gate.is_busy())
+
+    def action_capture_from_device(self) -> None:
+        """``c``: read INT into the library, behind the duplicate policy."""
+        if self._chain_live:
+            self._say("busy — capture in progress", refused=True)
+            return
+        if self._device is None:
+            self._say("capture needs a device", refused=True)
+            return
+        if self._capture_busy():
+            self._say("busy — capture refused: the device is busy", refused=True)
+            return
+        self._chain_live = True
+        self._capture_active = True
+        self._capture_failures = []
+        self._say("choose a duplicate policy for device capture")
+
+        choices = [
+            "Bypass duplicate check",
+            "Auto-discard full duplicates",
+            "Decide per hit",
+        ]
+
+        def policy_done(choice: Optional[int]) -> None:
+            if not self._capture_active:
+                return
+            if choice is None:
+                self._capture_active = False
+                self._chain_live = False
+                self._say("capture cancelled")
+                return
+            # A device action may have started while the user was choosing.
+            if self._capture_busy():
+                self._capture_active = False
+                self._chain_live = False
+                self._say(
+                    "busy — capture refused: a device action started while "
+                    "you were choosing",
+                    refused=True,
+                )
+                return
+            exchange = self._exchange
+            if exchange is not None and not exchange.acquire(blocking=False):
+                self._capture_active = False
+                self._chain_live = False
+                self._say("busy — capture refused: the exchange is held", refused=True)
+                return
+            token = object()
+            self._chain_token = token
+            self._capture_token = token
+            self._inserted_ids = []
+            self._import_inserted = 0
+            self._import_skipped = 0
+            policy_map = {0: "bypass", 1: "discard", 2: "manual"}
+            self._import_policy = policy_map.get(choice, "manual")
+            self._say(f"reading {sq_banks.SOUNDS_PER_GROUP} INT slots...")
+            self._capture_worker(token)
+
+        self.app.push_screen(ChoicePicker("Duplicate policy", choices, 2), policy_done)
+
+    def _read_slot(self, slot: int) -> bytes:
+        """One INT slot by select-then-read, as the CLI capture does.
+
+        A bridge that offers ``backup_single_sound`` has the settle and the
+        read built in; a DemoDevice has only the two primitives, so the same
+        two steps are made here. No bytes are invented for a silent slot.
+        """
+        read = getattr(self._device, "backup_single_sound", None)
+        if callable(read):
+            return read("INT", slot)
+        self._device.select(sq_banks.slot("INT", slot + 1))
+        return self._device.read_current_sound()
+
+    @work(thread=True)
+    def _capture_worker(self, token: object) -> None:
+        """**Device I/O only.** Read the eighty INT slots, one at a time.
+
+        The exchange was claimed on the main thread before this worker
+        existed; this is where it is freed. Nothing here looks at the
+        library, the favourites or the busy flag: the readings come back
+        through ``call_from_thread`` and the main thread does the inserts.
+        """
+        readings: list[tuple[int, bytes]] = []
+        failures: list[str] = []
+        gate = self._busy_gate
+        context = gate if gate is not None else contextlib.nullcontext()
+        try:
+            with context:
+                for slot in range(sq_banks.SOUNDS_PER_GROUP):
+                    if not self._token_ok(token):
+                        return
+                    try:
+                        raw = self._read_slot(slot)
+                        if len(raw) != sq_messages.SOUND_BYTES:
+                            raise ValueError(
+                                f"expected {sq_messages.SOUND_BYTES} bytes, "
+                                f"got {len(raw)}"
+                            )
+                    except Exception as exc:
+                        failures.append(f"INT slot {slot:03d}: {exc}")
+                        continue
+                    readings.append((slot, bytes(raw)))
+        except Exception as exc:
+            failures.append(f"capture: {exc}")
+        finally:
+            if self._exchange is not None:
+                self._exchange.release()
+        if not self._token_ok(token):
+            return
+        self.app.call_from_thread(self._capture_done, token, readings, failures)
+
+    def _capture_annotations(self, slots: list[int]) -> dict[int, Any]:
+        """The injected favourites for these INT slots, read on this thread.
+
+        Favourites number slots from one (``INT:04`` is slot 3). A screen
+        with no injected store reads no store at all, so a demo capture can
+        never open the user's real favourites.
+        """
+        store = self._favorites
+        if store is None:
+            return {}
+        found: dict[int, Any] = {}
+        for slot in slots:
+            try:
+                entry = store.get("INT", slot + 1)
+            except Exception:  # a broken injected store is not a device error
+                entry = None
+            if entry is not None:
+                found[slot] = entry
+        return found
+
+    def _capture_done(
+        self,
+        token: object,
+        readings: list[tuple[int, bytes]],
+        failures: list[str],
+    ) -> None:
+        """On the UI thread: copy annotations, then chain the insert run."""
+        if not self._token_ok(token):
+            return
+        self._capture_failures = failures
+        annotations = self._capture_annotations([slot for slot, _ in readings])
+        sounds = [
+            _CapturedSound(slot, raw, annotations.get(slot)) for slot, raw in readings
+        ]
+        self._import_source = _CapturedSource(sounds)
+        self._run_import(token)
 
     def action_import_from_file(self) -> None:  # noqa: C901
         if self._chain_live:
@@ -614,6 +820,9 @@ class LibraryScreen(ModalScreen[None]):
 
     def _source_label(self) -> str:
         source = self._import_source
+        label = getattr(source, "label", None)
+        if label:
+            return str(label)
         path = getattr(source, "path", "") or ""
         return os.path.basename(path)
 
@@ -622,12 +831,17 @@ class LibraryScreen(ModalScreen[None]):
         return str(getattr(source, "path", "") or "")
 
     def _insert_one(self, sound: Any) -> int:
+        annotation = getattr(sound, "annotation", None)
         row_id = self._library.insert_sound(
             sound.raw,
             source_kind=self._source_kind(),
             source_path=self._source_path(),
             source_slot=sound.index,
             source_label=self._source_label(),
+            favourite=annotation is not None,
+            rating=0 if annotation is None else annotation.rating,
+            tags="" if annotation is None else annotation.tags,
+            note="" if annotation is None else annotation.note,
         )
         self._import_inserted += 1
         self._inserted_ids.append(row_id)
@@ -741,22 +955,33 @@ class LibraryScreen(ModalScreen[None]):
             return
         inserted = self._import_inserted
         skipped = self._import_skipped
+        message = f"inserted {inserted}, skipped {skipped}"
+        if self._capture_active and self._capture_failures:
+            named = "; ".join(self._capture_failures)
+            message += f"; failed: {named}"
         self._chain_live = False
         self._chain_token = None
         self._import_token = None
+        self._capture_token = None
+        self._capture_active = False
+        self._capture_failures = []
         self._inserted_ids = []
         self._refresh()
-        self._say(f"inserted {inserted}, skipped {skipped}")
+        self._say(message)
 
     def action_close(self) -> None:
         if self._chain_live:
-            self._say("busy — import in progress", refused=True)
+            what = "capture" if self._capture_active else "import"
+            self._say(f"busy — {what} in progress", refused=True)
             return
         self.dismiss(None)
 
     def on_unmount(self) -> None:
         self._chain_token = None
         self._import_token = None
+        self._capture_token = None
+        self._capture_active = False
+        self._capture_failures = []
         self._chain_live = False
         self._inserted_ids = []
 

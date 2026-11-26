@@ -315,3 +315,14 @@ review phase.
   cancel, metadata, busy refusal); token-checked chain with
   `inserted_ids` revert from day one; ruff/format/mypy/vulture clean.
   Status: done.
+- 2026-11-27 — T10 TUI capture: model `opencode/hy4-flash-free`
+  (table model; available). `tests/test_library_ui_capture.py`
+  14 passed (80-slot insert, cancel, named-and-skipped failures,
+  annotation copy-once, both duplicate policies, busy refusal before
+  and after the policy dialog, close refusal, local AST assertion
+  that the capture worker touches no store/favourites/busy flag).
+  Accepted deviations: the app.py `TestStructuralRules` extension
+  lands as a local AST assertion in the capture test file (app.py was
+  outside the card's allowlist; T13 consolidates); the token is
+  created after the policy dialog while the busy flag is set from
+  `c` itself. ruff/format/mypy/vulture clean. Status: done.
