@@ -75,6 +75,7 @@ def test_keys_match_the_family() -> None:
 # the family asks for a tool that renames a shared key to say why in its
 # own test, and none of these renames one.
 _EXTRAS = (
+    "L library",
     "I import",
     "b backup",
     "M mode",

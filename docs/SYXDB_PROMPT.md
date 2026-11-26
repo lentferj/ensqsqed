@@ -302,3 +302,10 @@ review phase.
   read-back, `--store-permanently`, filtered-out-id usage error,
   `--yes` refusal, device-free dry-run). Suite **942 passed,
   12 skipped**; `make check` green. Status: done. **W1 complete.**
+- 2026-11-26 — T8 TUI library browser: model
+  `opencode-go/beam-free`. `tests/test_library_ui.py` 9 passed
+  (open/close, annotations, search/filter, `#n` suffix, gate object
+  identity, danger erase, path coercion, silent browsing); app.py
+  diff 26 lines (binding + action + ctor param + KeyHints padding);
+  legend extras updated in conformance; duck-typed store coercion
+  from day one. ruff/format/mypy/vulture clean. Status: done.

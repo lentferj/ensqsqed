@@ -1,0 +1,497 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: Copyright (C) 2026  ensqsqed contributors
+#
+# This file is part of ensqsqed.
+#
+# ensqsqed is free software: you can redistribute it and/or modify it under
+# the terms of the GNU General Public License as published by the Free
+# Software Foundation, either version 2 of the License, or (at your option)
+# any later version.
+
+"""A modal browser over the sysex library.
+
+**The screen owns no device and starts no worker.**  It reads and writes
+the store it is handed, on the main thread, and hands any device work back
+to the app through the seams it is given.  It never imports
+:mod:`ensqsqed.app`: the dependency runs one way only, and the objects it
+needs arrive through its constructor.
+
+**Names are never rewritten.**  The table shows :meth:`SyxLibrary.display_names`
+output, which adds a ``#n`` suffix at render time only, for names that
+occur more than once among the rows shown.  The real name is what reaches
+any later send.
+
+**Cursor movement is silent.**  Nothing is sent, read or written while the
+highlight moves; the detail line follows the cursor and that is all.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import time
+from typing import Any, Callable, Optional
+
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.screen import ModalScreen
+from textual.widgets import DataTable, Input, Label, Static
+
+from ensqsqed.choices import ChoicePicker
+from ensqsqed.gate import EditGate
+from sq.syxdb import SyxLibrary, SyxRecord
+from vinsynlib.favorites import rating_cell
+from vinsynlib.ui.confirm import ConfirmScreen
+from vinsynlib.ui.modals import RatingFilter, RatingFilterScreen
+
+__all__ = [
+    "LibraryScreen",
+    "LibraryBrowserScreen",
+    "SyxLibraryScreen",
+    "LibraryBrowser",
+]
+
+
+def _literal(text: Any) -> str:
+    """``text`` as markup that renders as exactly itself.
+
+    Names, tags, notes, paths and regex errors all pass through here before
+    they reach a Textual widget, so a square bracket in a stored name
+    cannot be read as markup.  The backslash is Textual's own escape.
+    """
+    return str(text).replace("[", "\\[")
+
+
+def _coerce_library(value: Any) -> SyxLibrary:
+    """Coerce a store, a path, or ``None`` into a :class:`SyxLibrary`.
+
+    A value exposing ``list_records`` is taken as-is (duck-typed, never
+    by ``isinstance``).  ``None`` opens the default store.  Anything else
+    must be ``os.fspath``-able; a non-path is refused with a named
+    ``ValueError`` rather than being ``str()``-coerced into a file name.
+    """
+    list_records = getattr(value, "list_records", None)
+    if callable(list_records):
+        return value  # type: ignore[return-value]
+    if value is None:
+        return SyxLibrary()
+    try:
+        path = os.fspath(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"library must be a store, a path, or None, not {value!r}"
+        ) from exc
+    return SyxLibrary(path)
+
+
+class _PromptScreen(ModalScreen[Optional[str]]):
+    """One line of text, with ``escape`` to cancel."""
+
+    DEFAULT_CSS = """
+    _PromptScreen { align: center middle; }
+    _PromptScreen > Vertical {
+        width: 70; height: auto; border: thick $accent;
+        background: $surface; padding: 1 2;
+    }
+    """
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, prompt: str, current: str = "") -> None:
+        super().__init__()
+        self._prompt = prompt
+        self._current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label(self._prompt)
+            yield Input(value=self._current, id="value")
+
+    def on_mount(self) -> None:
+        field = self.query_one("#value", Input)
+        field.focus()
+        field.cursor_position = len(field.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class LibraryScreen(ModalScreen[None]):
+    """A modal browser over the sysex library."""
+
+    DEFAULT_CSS = """
+    LibraryScreen { align: center middle; }
+    LibraryScreen > Vertical {
+        width: 100; height: 90%; border: thick $accent;
+        background: $surface; padding: 1 2;
+    }
+    LibraryScreen DataTable { height: 1fr; }
+    LibraryScreen .detail { height: auto; padding: 0 1; border-top: solid $panel; }
+    LibraryScreen .status { height: auto; color: $text; padding: 0 1; }
+    LibraryScreen .status.refused {
+        background: $error; color: $text; text-style: bold;
+    }
+    LibraryScreen .hint { height: auto; color: $text-muted; }
+    """
+
+    BINDINGS = [
+        Binding("f", "toggle_favourite", "Favourite"),
+        Binding("asterisk", "set_rating", "Rating"),
+        Binding("t", "edit_tags", "Tags"),
+        Binding("n", "edit_note", "Note"),
+        Binding("slash", "search", "Search"),
+        Binding("V", "rating_filter", "Rating filter"),
+        Binding("v", "cycle_view", "View"),
+        Binding("s", "sort_cycle", "Sort"),
+        Binding("w", "toggle_write_gate", "Write gate"),
+        Binding("E", "erase", "Erase"),
+        Binding("escape", "close", "Close"),
+        Binding("q", "close", "Close"),
+    ]
+
+    def __init__(
+        self,
+        library: Any = None,
+        *,
+        favorites: Any = None,
+        write_gate: Any = None,
+        ui_state_path: Any = None,
+        device: Any = None,
+        exchange: Any = None,
+        busy_gate: Any = None,
+        is_busy: Optional[Callable[[], bool]] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._library = _coerce_library(library)
+        self._favorites = favorites
+        self._write_gate = write_gate
+        self._ui_state_path = ui_state_path
+        self._device = device
+        self._exchange = exchange
+        self._busy_gate = busy_gate
+        self._is_busy = is_busy
+        self._rows: list[SyxRecord] = []
+        self._search: Optional[str] = None
+        self._view_index = 0  # 0 = all, 1 = favourites only
+        self._rating_filter: Optional[RatingFilter] = None
+        self._sort_order = "id"
+        self._sort_cycle = ("id", "name", "rating", "added")
+        self._chain_live = False
+        self._chain_token: Optional[object] = None
+
+    # --- accessors ---------------------------------------------------------
+
+    @property
+    def library(self) -> SyxLibrary:
+        return self._library
+
+    @property
+    def write_gate(self) -> Any:
+        return self._write_gate
+
+    # --- layout -----------------------------------------------------------
+
+    def compose(self) -> ComposeResult:
+        with Vertical():
+            yield Label("[b]Library[/b]  [dim]· imported sounds[/dim]")
+            yield DataTable(id="library-table", cursor_type="row", zebra_stripes=True)
+            yield Static("", classes="detail", id="library-detail", markup=False)
+            yield Static("", classes="status", id="library-status")
+            yield Static(
+                "f fav · * rating · t tags · n note · / search · V rating filter · "
+                "v view · s sort · w gate · E erase · esc close",
+                classes="hint",
+                markup=False,
+            )
+
+    def on_mount(self) -> None:
+        table = self.query_one("#library-table", DataTable)
+        table.add_column("id", key="id", width=6)
+        table.add_column("name", key="name")
+        table.add_column("rating", key="rating", width=9)
+        table.add_column("fav", key="fav", width=4)
+        table.add_column("source", key="source", width=12)
+        table.add_column("added", key="added", width=12)
+        self._refresh()
+        table.focus()
+
+    # --- data -------------------------------------------------------------
+
+    def _visible_rows(self) -> list[SyxRecord]:
+        favourites_only = self._view_index == 1
+        rating_equal = None
+        rating_at_least = None
+        if self._rating_filter is not None and self._rating_filter.stars > 0:
+            if self._rating_filter.at_least:
+                rating_at_least = self._rating_filter.stars
+            else:
+                rating_equal = self._rating_filter.stars
+        return self._library.list_records(
+            search=self._search,
+            favourites_only=favourites_only,
+            rating_equal=rating_equal,
+            rating_at_least=rating_at_least,
+            order=self._sort_order,
+        )
+
+    def _refresh(self) -> None:
+        table = self.query_one("#library-table", DataTable)
+        cursor = table.cursor_row if table.row_count else 0
+        table.clear()
+        try:
+            self._rows = self._visible_rows()
+        except ValueError as exc:
+            self._say(str(exc), refused=True)
+            self._rows = []
+            return
+        names = self._library.display_names(self._rows)
+        for row in self._rows:
+            added = time.strftime("%Y-%m-%d", time.localtime(row.imported_at))
+            table.add_row(
+                str(row.id),
+                _literal(names.get(row.id, row.name)),
+                rating_cell(row.rating),
+                "♥" if row.favourite else "",
+                _literal(row.source_kind or "-"),
+                added,
+                key=str(row.id),
+            )
+        if table.row_count:
+            target = min(cursor, table.row_count - 1)
+            table.move_cursor(row=target)
+        self._update_detail()
+
+    def _focused_row(self) -> Optional[SyxRecord]:
+        table = self.query_one("#library-table", DataTable)
+        if not table.row_count:
+            return None
+        try:
+            key = table.coordinate_to_cell_key(table.cursor_coordinate)[0].value
+        except Exception:
+            return None
+        for row in self._rows:
+            if str(row.id) == str(key):
+                return row
+        # Fall back to cursor index.
+        idx = table.cursor_row
+        if 0 <= idx < len(self._rows):
+            return self._rows[idx]
+        return None
+
+    def _update_detail(self) -> None:
+        row = self._focused_row()
+        try:
+            detail = self.query_one("#library-detail", Static)
+        except Exception:
+            return
+        if row is None:
+            detail.update("no record selected")
+            return
+        added = time.strftime("%Y-%m-%d %H:%M", time.localtime(row.imported_at))
+        source = row.source_kind or "-"
+        if row.source_label:
+            source += f" {row.source_label}"
+        if row.source_slot is not None:
+            source += f" slot {row.source_slot}"
+        if row.source_path:
+            source += f" {_literal(row.source_path)}"
+        text = (
+            f"{_literal(row.name)}  ·  sound {row.sound_digest[:16]}  ·  "
+            f"full {row.full_digest[:16]}  ·  source {source}  ·  "
+            f"added {added}  ·  rating {row.rating}  ·  "
+            f"tags {_literal(row.tags or '-')}  ·  "
+            f"note {_literal(row.note or '-')}"
+        )
+        detail.update(text)
+
+    def _say(self, message: str, *, refused: bool = False) -> None:
+        try:
+            status = self.query_one("#library-status", Static)
+        except Exception:
+            return
+        status.update(message)
+        status.set_class(refused, "refused")
+        if not refused:
+            status.set_class(False, "refused")
+
+    # --- keys -------------------------------------------------------------
+
+    def on_data_table_row_highlighted(self, event) -> None:
+        if getattr(event.data_table, "id", None) != "library-table":
+            return
+        self._update_detail()
+
+    def action_toggle_favourite(self) -> None:
+        row = self._focused_row()
+        if row is None:
+            self._say("no record selected", refused=True)
+            return
+        value = self._library.toggle_favourite(row.id)
+        self._refresh()
+        self._say("favourite on" if value else "favourite off")
+
+    def action_set_rating(self) -> None:
+        row = self._focused_row()
+        if row is None:
+            self._say("no record selected", refused=True)
+            return
+        choices = ["no rating" if stars == 0 else "★" * stars for stars in range(6)]
+
+        def done(value: Optional[int]) -> None:
+            if value is None:
+                return
+            try:
+                self._library.set_rating(row.id, value)
+            except (ValueError, KeyError) as exc:
+                self._say(str(exc), refused=True)
+                return
+            self._refresh()
+            self._say(f"rating set to {value}")
+
+        self.app.push_screen(
+            ChoicePicker(f"Rating for {row.id}", choices, row.rating),
+            done,
+        )
+
+    def action_edit_tags(self) -> None:
+        row = self._focused_row()
+        if row is None:
+            self._say("no record selected", refused=True)
+            return
+
+        def done(text: Optional[str]) -> None:
+            if text is None:
+                return
+            self._library.set_tags(row.id, text.strip())
+            self._refresh()
+            self._say("tags updated")
+
+        self.app.push_screen(_PromptScreen("Tags (comma separated):", row.tags), done)
+
+    def action_edit_note(self) -> None:
+        row = self._focused_row()
+        if row is None:
+            self._say("no record selected", refused=True)
+            return
+
+        def done(text: Optional[str]) -> None:
+            if text is None:
+                return
+            self._library.set_note(row.id, text)
+            self._refresh()
+            self._say("note updated")
+
+        self.app.push_screen(_PromptScreen("Note:", row.note), done)
+
+    def action_search(self) -> None:
+        def done(text: Optional[str]) -> None:
+            if text is None:
+                return
+            needle = text.strip()
+            if not needle:
+                self._search = None
+                self._refresh()
+                self._say("search cleared")
+                return
+            try:
+                self._library.list_records(search=needle)
+            except ValueError as exc:
+                self._say(str(exc), refused=True)
+                return
+            self._search = needle
+            self._refresh()
+            self._say(f"search: {needle}")
+
+        self.app.push_screen(
+            _PromptScreen("Search by name (regex):", self._search or ""), done
+        )
+
+    def action_rating_filter(self) -> None:
+        current = self._rating_filter or RatingFilter(stars=0, at_least=True)
+
+        def done(value: Optional[RatingFilter]) -> None:
+            if value is None:
+                return
+            if value.stars == 0:
+                self._rating_filter = None
+            else:
+                self._rating_filter = value
+            self._refresh()
+            if self._rating_filter is None:
+                self._say("rating filter cleared")
+            else:
+                how = "at least" if self._rating_filter.at_least else "exactly"
+                self._say(f"rating filter: {how} {self._rating_filter.stars} star(s)")
+
+        self.app.push_screen(RatingFilterScreen(current), done)
+
+    def action_cycle_view(self) -> None:
+        self._view_index = (self._view_index + 1) % 2
+        self._refresh()
+        label = "all sounds" if self._view_index == 0 else "favourites only"
+        self._say(f"view: {label}")
+
+    def action_sort_cycle(self) -> None:
+        idx = self._sort_cycle.index(self._sort_order)
+        self._sort_order = self._sort_cycle[(idx + 1) % len(self._sort_cycle)]
+        self._refresh()
+        self._say(f"sort: {self._sort_order}")
+
+    def action_toggle_write_gate(self) -> None:
+        gate = self._write_gate
+        if not isinstance(gate, EditGate):
+            self._say("this screen has no write gate to toggle", refused=True)
+            return
+        gate.toggle()
+        # Clear refusal styling on the status line.
+        with contextlib.suppress(Exception):
+            status = self.query_one("#library-status", Static)
+            status.set_class(False, "refused")
+        self._say(gate.describe())
+
+    def action_erase(self) -> None:
+        if self._chain_live:
+            self._say("erase refused: a chain is live", refused=True)
+            return
+        row = self._focused_row()
+        if row is None:
+            self._say("no record selected", refused=True)
+            return
+
+        def done(confirmed: Optional[bool]) -> None:
+            if not confirmed:
+                return
+            try:
+                self._library.discard(row.id)
+            except (ValueError, KeyError) as exc:
+                self._say(str(exc), refused=True)
+                return
+            self._refresh()
+            self._say(f"erased record {row.id}")
+
+        self.app.push_screen(
+            ConfirmScreen(
+                f"Erase library record {row.id} ({_literal(row.name)})?",
+                danger=True,
+            ),
+            lambda result: done(bool(result)),
+        )
+
+    def action_close(self) -> None:
+        if self._chain_live:
+            self._say("close refused: a chain is live", refused=True)
+            return
+        self.dismiss(None)
+
+
+# Aliases for compatibility with possible naming expectations.
+LibraryBrowserScreen = LibraryScreen
+SyxLibraryScreen = LibraryScreen
+LibraryBrowser = LibraryScreen
+PromptScreen = _PromptScreen
+SearchScreen = _PromptScreen

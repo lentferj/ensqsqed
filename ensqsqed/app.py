@@ -590,6 +590,7 @@ class BackupReportScreen(ModalScreen[None]):
 #: and the family leaves the one place for a tool's own hints for exactly
 #: that.
 WRITE_HINTS: tuple[str, ...] = (
+    "L library",
     "I import",
     "b backup",
     "M mode",
@@ -709,7 +710,7 @@ class EnsqsqedApp(App):
        KEY_HINTS), so this only has to agree with that cap: a taller
        clamp would add empty rows, a shorter one would clip the widget's
        own last line. */
-    KeyHints { max-height: 4; overflow-y: hidden; }
+    KeyHints { max-height: 4; overflow-y: hidden; padding: 0 0; }
     /* The ID is repeated or the rule never paints: an ID selector outranks
        a class, so a bare ``.refused`` was dead CSS and every refusal drew in
        the same grey as a success. Red and bold, the sibling rxved's shape,
@@ -767,6 +768,8 @@ class EnsqsqedApp(App):
         # `.mid`. It is destructive, so it is the browser's only capital
         # `I` and its whole flow asks twice behind the write gate.
         Binding("I", "import", "Import"),
+        # `L` opens the sysex library browser.
+        Binding("L", "library", "Library"),
         # `b` opens the backup selection screen.
         Binding("b", "backup", "Backup"),
         # `M` toggles the unit's panel between Select Sound and Select
@@ -786,6 +789,7 @@ class EnsqsqedApp(App):
         *,
         catalog=None,
         favorites=None,
+        library=None,
         config_path: Optional[str] = None,
         read_names_at_startup: bool = False,
         allow_write: bool = False,
@@ -797,6 +801,8 @@ class EnsqsqedApp(App):
         #: Injected, never opened here, so a test cannot write into the
         #: user's real database.
         self.favorites = favorites
+        #: Injected library store/path/None. Coerced by the library screen.
+        self.library = library
         #: Where the send channel is remembered. Injected and None
         #: in tests, so a test cannot drop a config into the
         #: working directory.
@@ -4868,6 +4874,24 @@ class EnsqsqedApp(App):
             ),
             warn,
         )
+
+    # --- library -----------------------------------------------------------
+
+    def action_library(self) -> None:
+        """``L``: open the sysex library browser."""
+        from ensqsqed.library import LibraryScreen
+
+        screen = LibraryScreen(
+            library=self.library,
+            favorites=self.favorites,
+            write_gate=self._gate,
+            ui_state_path=self._config_path,
+            device=self.device,
+            exchange=self._exchange,
+            busy_gate=self._busy_gate,
+            is_busy=lambda: self._busy,
+        )
+        self.push_screen(screen)
 
     # --- importing ----------------------------------------------------------
 
