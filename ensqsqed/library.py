@@ -206,6 +206,7 @@ class LibraryScreen(ModalScreen[None]):
         Binding("s", "sort_cycle", "Sort"),
         Binding("I", "import_from_file", "Import"),
         Binding("c", "capture_from_device", "Capture"),
+        Binding("D", "dedupe", "Dedupe"),
         Binding("w", "toggle_write_gate", "Write gate"),
         Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
@@ -253,6 +254,12 @@ class LibraryScreen(ModalScreen[None]):
         self._capture_token: Optional[object] = None
         self._capture_active = False
         self._capture_failures: list[str] = []
+        self._dedupe_token: Optional[object] = None
+        self._dedupe_active = False
+        self._dedupe_groups: list[Any] = []
+        self._dedupe_index: int = 0
+        self._dedupe_kept: int = 0
+        self._dedupe_discarded: int = 0
 
     # --- accessors ---------------------------------------------------------
 
@@ -398,6 +405,9 @@ class LibraryScreen(ModalScreen[None]):
         self._update_detail()
 
     def action_toggle_favourite(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         row = self._focused_row()
         if row is None:
             self._say("no record selected", refused=True)
@@ -407,6 +417,9 @@ class LibraryScreen(ModalScreen[None]):
         self._say("favourite on" if value else "favourite off")
 
     def action_set_rating(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         row = self._focused_row()
         if row is None:
             self._say("no record selected", refused=True)
@@ -430,6 +443,9 @@ class LibraryScreen(ModalScreen[None]):
         )
 
     def action_edit_tags(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         row = self._focused_row()
         if row is None:
             self._say("no record selected", refused=True)
@@ -445,6 +461,9 @@ class LibraryScreen(ModalScreen[None]):
         self.app.push_screen(_PromptScreen("Tags (comma separated):", row.tags), done)
 
     def action_edit_note(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         row = self._focused_row()
         if row is None:
             self._say("no record selected", refused=True)
@@ -460,6 +479,10 @@ class LibraryScreen(ModalScreen[None]):
         self.app.push_screen(_PromptScreen("Note:", row.note), done)
 
     def action_search(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
+
         def done(text: Optional[str]) -> None:
             if text is None:
                 return
@@ -483,6 +506,9 @@ class LibraryScreen(ModalScreen[None]):
         )
 
     def action_rating_filter(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         current = self._rating_filter or RatingFilter(stars=0, at_least=True)
 
         def done(value: Optional[RatingFilter]) -> None:
@@ -502,12 +528,18 @@ class LibraryScreen(ModalScreen[None]):
         self.app.push_screen(RatingFilterScreen(current), done)
 
     def action_cycle_view(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         self._view_index = (self._view_index + 1) % 2
         self._refresh()
         label = "all sounds" if self._view_index == 0 else "favourites only"
         self._say(f"view: {label}")
 
     def action_sort_cycle(self) -> None:
+        if self._chain_live:
+            self._say("busy — a chain is live", refused=True)
+            return
         idx = self._sort_cycle.index(self._sort_order)
         self._sort_order = self._sort_cycle[(idx + 1) % len(self._sort_cycle)]
         self._refresh()
@@ -560,6 +592,7 @@ class LibraryScreen(ModalScreen[None]):
             token is self._chain_token
             or token is self._import_token
             or token is self._capture_token
+            or token is self._dedupe_token
         )
 
     # --- device capture ----------------------------------------------------
@@ -969,9 +1002,119 @@ class LibraryScreen(ModalScreen[None]):
         self._refresh()
         self._say(message)
 
+    def action_dedupe(self) -> None:
+        """``D``: scan stored content for duplicates, then walk groups."""
+        if self._chain_live:
+            self._say("busy — dedupe in progress", refused=True)
+            return
+        try:
+            groups = self._library.duplicate_groups()
+        except Exception as exc:  # a broken store refuses, not crashes
+            self._say(str(exc), refused=True)
+            return
+        if not groups:
+            self._say("no duplicates")
+            return
+        self._chain_live = True
+        self._dedupe_active = True
+        token = object()
+        self._chain_token = token
+        self._dedupe_token = token
+        self._dedupe_groups = list(groups)
+        self._dedupe_index = 0
+        self._dedupe_kept = 0
+        self._dedupe_discarded = 0
+        self._say(f"found {len(groups)} duplicate group(s); reviewing...")
+        self._process_dedupe_group(token)
+
+    def _process_dedupe_group(self, token: object) -> None:  # noqa: C901
+        if not self._token_ok(token):
+            return
+        groups = self._dedupe_groups
+        if self._dedupe_index >= len(groups):
+            self._finish_dedupe(token)
+            return
+        group = groups[self._dedupe_index]
+        best = group.best
+        others = group.others
+        lines = [f"best row {best.id} ({_literal(best.name)})"]
+        for row, tier in others:
+            tier_text = f"{tier} (100% duplicate)"
+            if row.name != best.name:
+                tier_text += "; names differ"
+            lines.append(f"  row {row.id} ({_literal(row.name)}): {tier_text}")
+        prompt = (
+            f"Discard {len(others)} duplicate(s) into best row "
+            f"{best.id} ({_literal(best.name)})?\n" + "\n".join(lines)
+        )
+        screen = ConfirmScreen(prompt)
+
+        def decided(result: Optional[bool]) -> None:
+            if not self._token_ok(token):
+                return
+            if result is True:
+                for row, _tier in others:
+                    try:
+                        self._library.discard(row.id, merge_into=best.id)
+                    except (ValueError, KeyError):
+                        continue
+                    self._dedupe_discarded += 1
+                self._dedupe_kept += 1
+                self._dedupe_index += 1
+                self._process_dedupe_group(token)
+            elif result is False:
+                self._dedupe_kept += 1 + len(others)
+                self._dedupe_index += 1
+                self._process_dedupe_group(token)
+
+        def on_stop() -> None:
+            if not self._token_ok(token):
+                return
+            self._finish_dedupe(token, stopped=True)
+            with contextlib.suppress(Exception):
+                self.app.pop_screen()
+
+        screen._on_stop = on_stop
+        self.app.push_screen(screen, decided)
+
+    def _finish_dedupe(self, token: object, *, stopped: bool = False) -> None:
+        if not self._token_ok(token):
+            return
+        processed = self._dedupe_index
+        total_groups = len(self._dedupe_groups)
+        kept = self._dedupe_kept
+        discarded = self._dedupe_discarded
+        self._chain_live = False
+        self._chain_token = None
+        self._dedupe_token = None
+        self._dedupe_active = False
+        self._dedupe_groups = []
+        self._dedupe_index = 0
+        self._dedupe_kept = 0
+        self._dedupe_discarded = 0
+        self._inserted_ids = []
+        self._refresh()
+        prefix = "dedupe stopped: " if stopped else "dedupe: "
+        if discarded == 0:
+            message = (
+                f"{prefix}kept {kept}, discarded 0 across {processed} of "
+                f"{total_groups} group(s) (report only)"
+            )
+        else:
+            message = (
+                f"{prefix}kept {kept}, discarded {discarded} across "
+                f"{processed} of {total_groups} group(s)"
+            )
+        self._say(message)
+
     def action_close(self) -> None:
         if self._chain_live:
-            what = "capture" if self._capture_active else "import"
+            if self._dedupe_active:
+                what = "dedupe"
+            elif self._capture_active:
+                what = "capture"
+            else:
+                what = "import"
             self._say(f"busy — {what} in progress", refused=True)
             return
         self.dismiss(None)
@@ -980,7 +1123,9 @@ class LibraryScreen(ModalScreen[None]):
         self._chain_token = None
         self._import_token = None
         self._capture_token = None
+        self._dedupe_token = None
         self._capture_active = False
+        self._dedupe_active = False
         self._capture_failures = []
         self._chain_live = False
         self._inserted_ids = []

@@ -326,3 +326,10 @@ review phase.
   outside the card's allowlist; T13 consolidates); the token is
   created after the policy dialog while the busy flag is set from
   `c` itself. ruff/format/mypy/vulture clean. Status: done.
+- 2026-11-27 — T11 TUI dedupe: model `opencode-go/beam-free`.
+  `tests/test_library_ui_dedupe.py` 4 passed (discard/merge, declined
+  group untouched, close refusal, no-duplicates case); main-thread
+  scan guarded by the chain flag so it cannot interleave with a live
+  import/capture; the modal's keys live in its own BINDINGS (like
+  every screen module) rather than the capped main legend — checked
+  deliberate. ruff/format/mypy/vulture clean. Status: done.
