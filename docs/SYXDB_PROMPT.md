@@ -217,18 +217,26 @@ review phase.
 ## Review phase (after T15)
 
 1. Ensure the run log is complete and `make check` is green.
-2. Run the branch review: spawn a fresh-context review subagent (model
-   per the ladder) with the prompt: review the full diff
+2. Run the branch review: `/review branch` if that command exists in
+   this environment; otherwise spawn a fresh-context review subagent
+   (model per the ladder) with the prompt: review the full diff
    `master..sysex-db` against `docs/SYXDB_PLAN.md`'s safety
    invariants, definition of done, and this repository's conventions
    (vocabulary, legend cap, literal escaping, worker rules); report
    findings as a numbered list with file:line and severity.
-3. Fix every finding autonomously with a fresh subagent per finding
-   (or one per coherent group), same model ladder, same constraints,
-   then re-run `make check` and commit each fix (`Fix <finding>`).
-4. Iterate step 2–3 until the review is clean or only cosmetic notes
-   remain; then finish with a final run-log entry and a summary of the
-   whole run.
+3. Fix every finding autonomously: a fresh subagent per finding, or
+   one per coherent group of findings in one file (the parallel
+   fix-subagents pattern of `.opencode/fix_prompt.md`), same model
+   ladder, same constraints, same per-task prompt template shape.
+   Then re-run `make check` and commit each fix
+   (`Fix <one-line finding>`); never weaken a test to close a
+   finding — a finding that looks like it needs that is escalated to
+   the run log instead.
+4. Iterate step 2–3 until a confirmation review pass reports no
+   findings at minor severity or above (cosmetic notes may be accepted
+   without change, as the sibling's pass 3 did); then finish with a
+   final run-log entry — counts, commits, accepted notes — and a
+   summary of the whole run.
 
 ## Run log (append-only)
 
