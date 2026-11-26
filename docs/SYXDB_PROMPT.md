@@ -309,3 +309,9 @@ review phase.
   diff 26 lines (binding + action + ctor param + KeyHints padding);
   legend extras updated in conformance; duck-typed store coercion
   from day one. ruff/format/mypy/vulture clean. Status: done.
+- 2026-11-26 — T9 TUI file import: model `opencode-go/beam-free`.
+  `tests/test_library_ui_import.py` 10 passed (each policy's row
+  count, both manual answers, stop→keep and stop→revert, resume on
+  cancel, metadata, busy refusal); token-checked chain with
+  `inserted_ids` revert from day one; ruff/format/mypy/vulture clean.
+  Status: done.

@@ -39,11 +39,38 @@ from textual.screen import ModalScreen
 from textual.widgets import DataTable, Input, Label, Static
 
 from ensqsqed.choices import ChoicePicker
+from ensqsqed.file_picker import FilePickerScreen
 from ensqsqed.gate import EditGate
+from sq import importer as sq_importer
 from sq.syxdb import SyxLibrary, SyxRecord
 from vinsynlib.favorites import rating_cell
-from vinsynlib.ui.confirm import ConfirmScreen
+from vinsynlib.ui.confirm import ConfirmScreen as _BaseConfirmScreen
 from vinsynlib.ui.modals import RatingFilter, RatingFilterScreen
+
+
+class ConfirmScreen(_BaseConfirmScreen):
+    """ConfirmScreen with a third outcome for stopping a run.
+
+    ``y`` keeps both records, ``n`` skips this record, and ``q``/``escape``
+    stop the whole import run without dismissing this screen first, so the
+    import runner can offer keep-or-revert on top of it.
+    """
+
+    BINDINGS = [
+        ("y", "confirm", "Confirm"),
+        ("n", "skip", "Skip"),
+        ("escape", "stop", "Stop"),
+        ("q", "stop", "Stop"),
+    ]
+
+    def action_skip(self) -> None:
+        self.dismiss(False)
+
+    def action_stop(self) -> None:
+        handler = getattr(self, "_on_stop", None)
+        if callable(handler):
+            handler()
+
 
 __all__ = [
     "LibraryScreen",
@@ -147,6 +174,7 @@ class LibraryScreen(ModalScreen[None]):
         Binding("V", "rating_filter", "Rating filter"),
         Binding("v", "cycle_view", "View"),
         Binding("s", "sort_cycle", "Sort"),
+        Binding("I", "import_from_file", "Import"),
         Binding("w", "toggle_write_gate", "Write gate"),
         Binding("E", "erase", "Erase"),
         Binding("escape", "close", "Close"),
@@ -183,6 +211,14 @@ class LibraryScreen(ModalScreen[None]):
         self._sort_cycle = ("id", "name", "rating", "added")
         self._chain_live = False
         self._chain_token: Optional[object] = None
+        self._import_token: Optional[object] = None
+        self._import_folder: Optional[str] = None
+        self._inserted_ids: list[int] = []
+        self._import_source: Any = None
+        self._import_policy: str = "manual"
+        self._import_index: int = 0
+        self._import_inserted: int = 0
+        self._import_skipped: int = 0
 
     # --- accessors ---------------------------------------------------------
 
@@ -482,11 +518,247 @@ class LibraryScreen(ModalScreen[None]):
             lambda result: done(bool(result)),
         )
 
+    # --- file import ------------------------------------------------------
+
+    def _token_ok(self, token: object) -> bool:
+        return token is not None and (
+            token is self._chain_token or token is self._import_token
+        )
+
+    def action_import_from_file(self) -> None:  # noqa: C901
+        if self._chain_live:
+            self._say("busy — import in progress", refused=True)
+            return
+        start = self._import_folder
+        if not start:
+            try:
+                start = getattr(self.app, "_import_folder", None)
+            except Exception:
+                start = None
+        if not start and self._ui_state_path:
+            try:
+                import sq.config as _cfg
+
+                start = _cfg.load_ui_state(self._ui_state_path).get("import_folder")
+            except Exception:
+                start = None
+
+        picker = FilePickerScreen(start=start or "")
+
+        def picked(path: Optional[str]) -> None:  # noqa: C901
+            try:
+                self._import_folder = str(picker.folder)
+            except Exception:  # noqa: S110
+                pass
+            try:
+                if hasattr(self.app, "_import_folder"):
+                    self.app._import_folder = self._import_folder
+            except Exception:  # noqa: S110
+                pass
+            if self._ui_state_path and self._import_folder:
+                try:
+                    import sq.config as _cfg
+
+                    _cfg.save_ui_state(
+                        path=self._ui_state_path, import_folder=self._import_folder
+                    )
+                except Exception:  # noqa: S110
+                    pass
+            if not path:
+                return
+            try:
+                source = sq_importer.read_import(path)
+            except (OSError, ValueError) as exc:
+                self._say(f"import: {_literal(exc)}", refused=True)
+                return
+            self._chain_live = True
+            token = object()
+            self._chain_token = token
+            self._import_token = token
+            self._inserted_ids = []
+            self._import_source = source
+            self._import_inserted = 0
+            self._import_skipped = 0
+            self._import_index = 0
+
+            choices = [
+                "Bypass duplicate check",
+                "Auto-discard full duplicates",
+                "Decide per hit",
+            ]
+
+            def policy_done(choice: Optional[int]) -> None:
+                if not self._token_ok(token):
+                    return
+                if choice is None:
+                    self._chain_live = False
+                    self._chain_token = None
+                    self._import_token = None
+                    self._say("import cancelled")
+                    return
+                policy_map = {0: "bypass", 1: "discard", 2: "manual"}
+                self._import_policy = policy_map.get(choice, "manual")
+                self._run_import(token)
+
+            screen = ChoicePicker("Duplicate policy", choices, 2)
+            self.app.push_screen(screen, policy_done)
+
+        self.app.push_screen(picker, picked)
+
+    def _source_kind(self) -> str:
+        source = self._import_source
+        kinds = getattr(source, "kinds", None)
+        if kinds:
+            return str(kinds[0])
+        return ""
+
+    def _source_label(self) -> str:
+        source = self._import_source
+        path = getattr(source, "path", "") or ""
+        return os.path.basename(path)
+
+    def _source_path(self) -> str:
+        source = self._import_source
+        return str(getattr(source, "path", "") or "")
+
+    def _insert_one(self, sound: Any) -> int:
+        row_id = self._library.insert_sound(
+            sound.raw,
+            source_kind=self._source_kind(),
+            source_path=self._source_path(),
+            source_slot=sound.index,
+            source_label=self._source_label(),
+        )
+        self._import_inserted += 1
+        self._inserted_ids.append(row_id)
+        return row_id
+
+    def _run_import(self, token: object) -> None:
+        if not self._token_ok(token):
+            return
+        source = self._import_source
+        policy = self._import_policy
+        if policy in ("bypass", "discard"):
+            for sound in source.sounds:
+                if not self._token_ok(token):
+                    return
+                matches = (
+                    [] if policy == "bypass" else self._library.find_matches(sound.raw)
+                )
+                full_hit = None
+                if policy == "discard":
+                    for match in matches:
+                        if match.tier == "full":
+                            full_hit = match
+                            break
+                if full_hit is not None:
+                    self._import_skipped += 1
+                    continue
+                self._insert_one(sound)
+            self._finish_import(token)
+            return
+        self._import_index = 0
+        self._process_next(token)
+
+    def _process_next(self, token: object) -> None:
+        if not self._token_ok(token):
+            return
+        source = self._import_source
+        if self._import_index >= len(source.sounds):
+            self._finish_import(token)
+            return
+        sound = source.sounds[self._import_index]
+        matches = self._library.find_matches(sound.raw)
+        if not matches:
+            self._insert_one(sound)
+            self._import_index += 1
+            self._process_next(token)
+            return
+        match = matches[0]
+        prompt = (
+            f"{_literal(sound.name)} matches library row "
+            f"{match.row.id} ({_literal(match.row.name)}), tier "
+            f"{_literal(match.tier)}. Keep both?"
+        )
+
+        screen = ConfirmScreen(prompt)
+
+        def decided(result: Optional[bool]) -> None:
+            if not self._token_ok(token):
+                return
+            if result is True:
+                self._insert_one(sound)
+                self._import_index += 1
+                self._process_next(token)
+            elif result is False:
+                self._import_skipped += 1
+                self._import_index += 1
+                self._process_next(token)
+
+        def on_stop() -> None:
+            if not self._token_ok(token):
+                return
+            self._open_stop_dialog(token, match)
+
+        screen._on_stop = on_stop
+        self.app.push_screen(screen, decided)
+
+    def _open_stop_dialog(self, token: object, match: Any) -> None:
+        if not self._token_ok(token):
+            return
+        inserted = self._import_inserted
+        choices = [
+            f"Keep the {inserted} rows already inserted",
+            "Revert exactly the rows this run inserted",
+        ]
+
+        def stop_done(choice: Optional[int]) -> None:
+            if not self._token_ok(token):
+                return
+            if choice is None:
+                # Cancel resumes the run at the same match.
+                return
+            if choice == 0:
+                self._finish_import(token)
+            else:
+                for row_id in list(self._inserted_ids):
+                    with contextlib.suppress(Exception):
+                        self._library.discard(row_id)
+                self._import_inserted = 0
+                self._inserted_ids = []
+                self._finish_import(token)
+            # Close the per-hit prompt that the stop dialog was pushed over.
+            with contextlib.suppress(Exception):
+                if isinstance(self.app.screen, LibraryScreen) is False:
+                    pass
+            with contextlib.suppress(Exception):
+                self.app.pop_screen()
+
+        self.app.push_screen(ChoicePicker("Stop import", choices, 0), stop_done)
+
+    def _finish_import(self, token: object) -> None:
+        if not self._token_ok(token):
+            return
+        inserted = self._import_inserted
+        skipped = self._import_skipped
+        self._chain_live = False
+        self._chain_token = None
+        self._import_token = None
+        self._inserted_ids = []
+        self._refresh()
+        self._say(f"inserted {inserted}, skipped {skipped}")
+
     def action_close(self) -> None:
         if self._chain_live:
-            self._say("close refused: a chain is live", refused=True)
+            self._say("busy — import in progress", refused=True)
             return
         self.dismiss(None)
+
+    def on_unmount(self) -> None:
+        self._chain_token = None
+        self._import_token = None
+        self._chain_live = False
+        self._inserted_ids = []
 
 
 # Aliases for compatibility with possible naming expectations.
