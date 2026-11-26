@@ -568,6 +568,143 @@ def _cmd_db_capture(device, args) -> int:
     return 1 if failed else 0
 
 
+def _cmd_db_send(device, args) -> int:
+    """Send library sounds to the unit's INT group. **This is a write.**
+
+    The stored records become the assignments for the existing write
+    primitives -- ``send_sound_slots`` (edit-buffer send, verified by
+    read-back) or ``store_sound_slots`` (permanent store) -- so there is
+    no second writer here. ``--yes`` is required for a real send; a
+    ``--dry-run`` prints the plan without opening a device.
+    """
+    from sq import banks as _banks
+
+    dry_run = bool(getattr(args, "dry_run", False))
+    at_least = (
+        None
+        if getattr(args, "rating_at_least", None) is None
+        else _rating_stars(args.rating_at_least, "--rating-at-least")
+    )
+    exactly = (
+        None
+        if getattr(args, "rating_exactly", None) is None
+        else _rating_stars(args.rating_exactly, "--rating-exactly")
+    )
+
+    # Parse --sound ID=DST mappings (syntax + range) before any store work.
+    sound_flags = getattr(args, "sound", None) or []
+    parsed_flags = []
+    for entry in sound_flags:
+        if "=" not in entry:
+            _usage(f"--sound wants ID=DST, got {entry!r}")
+        left, _, right = entry.partition("=")
+        try:
+            row_id = int(left)
+        except ValueError:
+            _usage(f"--sound id {left!r} is not a number")
+        try:
+            dst = int(right)
+        except ValueError:
+            _usage(f"--sound destination {right!r} is not a number")
+        if not 0 <= dst < _banks.SOUNDS_PER_GROUP:
+            _usage(f"destination slot is 0-{_banks.SOUNDS_PER_GROUP - 1}, got {dst}")
+        parsed_flags.append((row_id, dst))
+
+    with _library_store(args, create=not dry_run) as library:
+        rows = library.list_records(
+            search=getattr(args, "search", None),
+            favourites_only=bool(getattr(args, "favs", False)),
+            rating_equal=exactly,
+            rating_at_least=at_least,
+            order="id",
+            inactive=False,
+        )
+        selected = {row.id: row for row in rows}
+
+        # Validate the --sound ids against the selection filters, and
+        # reject a duplicate id or a duplicate destination.
+        seen_ids = set()
+        seen_dsts = set()
+        for row_id, dst in parsed_flags:
+            if row_id in seen_ids:
+                _usage(f"--sound names library row {row_id} more than once")
+            seen_ids.add(row_id)
+            if dst in seen_dsts:
+                _usage(f"--sound maps two rows to INT slot {dst}")
+            seen_dsts.add(dst)
+            if row_id not in selected:
+                _usage(f"library row {row_id} does not match the selection filters")
+
+        if parsed_flags:
+            plan = [
+                (row_id, selected[row_id].name, dst, selected[row_id].record)
+                for row_id, dst in parsed_flags
+            ]
+        else:
+            plan = []
+            seen_dsts = set()
+            for row in rows:
+                slot = row.source_slot
+                if not isinstance(slot, int) or not (
+                    0 <= slot < _banks.SOUNDS_PER_GROUP
+                ):
+                    _usage(
+                        f"library row {row.id} has no valid INT source slot; "
+                        "use --sound ID=DST"
+                    )
+                if slot in seen_dsts:
+                    _usage(
+                        f"two library rows map to INT slot {slot}; use --sound ID=DST"
+                    )
+                seen_dsts.add(slot)
+                plan.append((row.id, row.name, slot, row.record))
+
+        if not plan:
+            print("nothing to send")
+            return 0
+
+    # Dry run: print the plan, no device, no connection.
+    if dry_run:
+        print(f"dry run: {len(plan)} sound(s) to send to INT")
+        for row_id, name, dst, _record in plan:
+            print(f"  id {row_id}  {name}  -> INT slot {dst:02d}")
+        return 0
+
+    # Write gate: prompt unless --yes.
+    if not getattr(args, "yes", False):
+        print(f"about to send {len(plan)} sound(s) to INT.")
+        if input("proceed? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("nothing sent")
+            return 0
+
+    if device is None:
+        raise SystemExit("error: no device")
+
+    assignments = {dst: record for (_row_id, _name, dst, record) in plan}
+    store_permanently = bool(getattr(args, "store_permanently", False))
+    try:
+        if store_permanently:
+            result = device.store_sound_slots("INT", assignments)
+        else:
+            result = device.send_sound_slots("INT", assignments)
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    diff = set(getattr(result, "diff_slots", ()) or ())
+    for dst in sorted(assignments):
+        status = "FAILED" if dst in diff else "ok"
+        print(f"  INT slot {dst:02d}: {status}")
+    if diff or not getattr(result, "verified", True):
+        if diff:
+            print(f"{len(diff)} slot(s) failed read-back verification")
+        else:
+            print("read-back verification failed")
+        return 1
+    print(f"sent {len(assignments)} sound(s) to INT")
+    return 0
+
+
 def _cmd_fav(_device, args) -> None:
     """The favourites database."""
     favorites = _favorites(args)
@@ -1740,6 +1877,7 @@ COMMANDS: Dict[str, Callable] = {
     "db-note": _cmd_db_note,
     "db-dedupe": _cmd_db_dedupe,
     "db-capture": _cmd_db_capture,
+    "db-send": _cmd_db_send,
     "status": _cmd_status,
     "hardware": _cmd_hardware,
     "config": _cmd_hardware,
@@ -2216,6 +2354,61 @@ def build_parser() -> argparse.ArgumentParser:
     # The favourites path may follow the command as well as precede it.
     _inherit(parser, sp, "favorites")
 
+    # db-send
+    sp = sub.add_parser(
+        "db-send", help="send library sounds to the unit's INT group (write)"
+    )
+    sp.add_argument(
+        "--sound",
+        action="append",
+        metavar="ID=DST",
+        default=None,
+        help="send library row ID to INT destination slot DST (0-79); repeatable",
+    )
+    sp.add_argument(
+        "--search",
+        default=None,
+        metavar="RE",
+        help="regular expression matched against the stored name",
+    )
+    sp.add_argument(
+        "--favs", action="store_true", default=False, help="only favourites"
+    )
+    sp.add_argument(
+        "--rating-at-least",
+        type=int,
+        default=None,
+        metavar="0-5",
+        help="only rows rated this many stars or more",
+    )
+    sp.add_argument(
+        "--rating-exactly",
+        type=int,
+        default=None,
+        metavar="0-5",
+        help="only rows rated exactly this many stars",
+    )
+    sp.add_argument(
+        "--store-permanently",
+        action="store_true",
+        default=False,
+        help="permanently store with SAVE SOUND instead of an edit-buffer send",
+    )
+    sp.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="print the plan; send nothing and open no device",
+    )
+    sp.add_argument(
+        "--db",
+        default=None,
+        metavar="PATH",
+        help="sysex library database (default: beside the favourites database)",
+    )
+    # The gate may follow the command as well as precede it.
+    _inherit(parser, sp, "yes")
+
     return parser
 
 
@@ -2242,11 +2435,28 @@ def _connect(args, config_path: str, channel: int) -> b.SqBridge:
 
 def _needs_device(args) -> bool:
     """Whether this invocation must open the unit."""
-    return getattr(args, "command", None) not in OFFLINE
+    command = getattr(args, "command", None)
+    if command in OFFLINE:
+        return False
+    if command == "db-send" and bool(getattr(args, "dry_run", False)):
+        return False
+    if command in ("select", "reach") and bool(getattr(args, "dry_run", False)):
+        return False
+    return not (
+        command == "restore"
+        and str(getattr(args, "file", "")).lower().endswith(".json")
+    )
 
 
 def _writes(args) -> bool:
     """True for commands that change the unit."""
+    command = getattr(args, "command", None)
+    if command == "send":
+        return True
+    if command == "db-send":
+        return not bool(getattr(args, "dry_run", False))
+    if command in ("select", "reach"):
+        return not bool(getattr(args, "dry_run", False))
     return False
 
 
@@ -2274,7 +2484,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     # `reach INT 42 --dry-run` is a setup aid: it prints what to enter in a
     # DAW, so it must work with the unit switched off.  A local-label
     # sidecar restore is app-side only and needs no unit either.
-    dry_run = args.command in ("select", "reach") and bool(
+    dry_run = args.command in ("select", "reach", "db-send") and bool(
         getattr(args, "dry_run", False)
     )
     labels_only = args.command == "restore" and str(args.file).lower().endswith(".json")

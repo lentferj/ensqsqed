@@ -295,3 +295,10 @@ review phase.
   skip a failed slot; on hardware this selects each slot (audible,
   stores nothing) — the same behaviour the existing backup flow has.
   Suite **933 passed, 12 skipped**. Status: done.
+- 2026-11-26 — T7 CLI db-send: model `opencode-go/beam-free`
+  (both `opencode/deepseek-v4.1-flash-free` and
+  `opencode/beam-free` exhausted; ladder step 3 applied).
+  `tests/test_cli_syxdb_send.py` 9 passed (right-slot sends with
+  read-back, `--store-permanently`, filtered-out-id usage error,
+  `--yes` refusal, device-free dry-run). Suite **942 passed,
+  12 skipped**; `make check` green. Status: done. **W1 complete.**
