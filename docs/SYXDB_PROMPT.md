@@ -399,3 +399,13 @@ review phase.
 +  are escaped at the build site. New tests: backslash-before-bracket
 +  detail, failed-send status line. Suite 999 → 1001 passed, 12
 +  skipped; make check green. Status: pass 2 fixed.
++- 2026-11-27 — Review pass 3 (confirmation, fresh-context subagent,
++  `opencode-go/beam-free`, full `master..sysex-db` diff): 2 minor
++  findings: the file-picker folder header `Static` parsed markup
++  (a bracket-carrying directory name would be swallowed); and preview
++  was not gated on `_chain_live` (`_fire_auto_preview`,
++  `_start_preview`, `action_preview`), so it could contend with a live
++  chain. Fixed: `markup=False` on the folder header; preview refuses
++  with "busy — a chain is live" while a chain runs and auto-preview
++  stays quiet. New tests for both. Suite 1001 → 1004 passed, 12
++  skipped; make check green. Status: pass 3 fixed.

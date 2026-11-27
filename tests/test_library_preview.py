@@ -333,3 +333,38 @@ async def test_preview_toggles_persist(device, tmp_path):
     assert state.get("library_autopreview") is True
     assert state.get("library_autoplay") is True
     store.close()
+
+
+async def test_preview_refused_while_a_chain_is_live(device, tmp_path):
+    """A live chain owns the device: ``l`` is refused and nothing is sent."""
+    store, _ = _make_library(tmp_path, NAMES)
+    before_log = len(device.send_sound_current_log)
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store, allow_write=True)
+    async with app.run_test() as pilot:
+        screen = await _open_library(pilot, app)
+        screen._chain_live = True
+        await pilot.press("l")
+        await pilot.pause()
+        assert _is_refused(screen)
+        assert "chain is live" in _status(screen)
+        assert len(device.send_sound_current_log) == before_log
+    store.close()
+
+
+async def test_auto_preview_stays_quiet_while_a_chain_is_live(device, tmp_path):
+    """Auto-preview neither contends with a live chain nor spams status."""
+    store, _ = _make_library(tmp_path, NAMES)
+    before_log = len(device.send_sound_current_log)
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store, allow_write=True)
+    async with app.run_test() as pilot:
+        screen = await _open_library(pilot, app)
+        await pilot.press("a")
+        await pilot.pause()
+        screen._chain_live = True
+        before_status = _status(screen)
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.pause(delay=0.7)
+        assert _status(screen) == before_status
+        assert len(device.send_sound_current_log) == before_log
+    store.close()

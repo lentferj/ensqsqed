@@ -284,3 +284,20 @@ async def test_a_letter_jumps_to_the_next_matching_entry(folder: Path) -> None:
         await pilot.press("n")
         await pilot.pause()
         assert table.cursor_row == 3
+
+
+async def test_a_bracket_folder_is_data_not_markup(tmp_path: Path) -> None:
+    """A bracket-carrying directory name is drawn verbatim, not parsed."""
+    bracket_folder = tmp_path / "take[1]"
+    bracket_folder.mkdir()
+    (bracket_folder / "song.syx").write_bytes(b"\xf0\xf7")
+    app = _Host()
+    async with app.run_test(size=(100, 40)) as pilot:
+        screen = FilePickerScreen(start=str(bracket_folder))
+        await app.push_screen(screen)
+        await pilot.pause()
+        label = screen.query_one(f"#{FilePickerScreen.FOLDER_ID}", Static)
+        assert _folder_line(screen) == str(bracket_folder)
+        # The widget must render the path with markup off: with markup on,
+        # Textual would parse the bracket as a tag and swallow it.
+        assert label._render_markup is False

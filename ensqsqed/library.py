@@ -1258,7 +1258,9 @@ class LibraryScreen(ModalScreen[None]):
             return
         if not self._auto_preview:
             return
-        if self._capture_busy() or self._preview_in_flight:
+        # A chain owns the device; auto-preview must not contend with it
+        # (and must not shout about it -- hence no refusal here).
+        if self._chain_live or self._capture_busy() or self._preview_in_flight:
             return
         gate = self._write_gate
         if not isinstance(gate, EditGate) or not gate.armed:
@@ -1277,6 +1279,9 @@ class LibraryScreen(ModalScreen[None]):
                 else "write gate locked — press w to arm it"
             )
             self._say(message, refused=True)
+            return
+        if self._chain_live:
+            self._say("preview: busy — a chain is live", refused=True)
             return
         if self._capture_busy() or self._preview_in_flight:
             self._say("preview: busy", refused=True)
@@ -1390,6 +1395,9 @@ class LibraryScreen(ModalScreen[None]):
                 else "write gate locked — press w to arm it"
             )
             self._say(message, refused=True)
+            return
+        if self._chain_live:
+            self._say("preview: busy — a chain is live", refused=True)
             return
         if self._capture_busy() or self._preview_in_flight:
             self._say("preview: busy", refused=True)

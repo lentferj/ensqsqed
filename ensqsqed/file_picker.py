@@ -205,8 +205,11 @@ class FilePickerScreen(ModalScreen[Optional[str]]):
         with Vertical():
             yield Label(self._title, classes="title")
             # A directory name is data, not markup: ``[live]`` must not
-            # change the styling of the line.
-            yield Static(str(self._folder), id=self.FOLDER_ID, classes="folder")
+            # change the styling of the line.  ``markup=False`` covers
+            # ``_show_folder``'s later updates of the same widget.
+            yield Static(
+                str(self._folder), id=self.FOLDER_ID, classes="folder", markup=False
+            )
             yield DataTable(
                 id=self.TABLE_ID,
                 cursor_type="row",
