@@ -99,6 +99,10 @@ class DemoDevice:
             group_id: {n: _record(group_id, n) for n in range(banks.SOUNDS_PER_GROUP)}
             for group_id in ("INT", "CARDA", "CARDB")
         }
+        #: Log of every current-sound dump the demo accepted, in order.
+        self.send_sound_current_log: List[bytes] = []
+        #: Log of every audition phrase the demo played, in order.
+        self.audition_log: List[tuple] = []
 
     def close(self) -> None:
         self._closed = True
@@ -184,7 +188,26 @@ class DemoDevice:
         self._tick()
         slot = self.selected or banks.slot("INT", 1)
         self._banks[slot.group_id][slot.number - 1] = raw
+        self.send_sound_current_log.append(bytes(raw))
         return self.read_current_sound(timeout=timeout) if verify else None
+
+    def audition_notes(
+        self,
+        *,
+        notes: Tuple[int, ...] = (60, 67, 72),
+        velocity: int = 100,
+        hold: float = 0.4,
+        gap: float = 0.1,
+        channel: Optional[int] = None,
+    ) -> None:
+        """Mirror of the bridge's audition phrase, without sleeping.
+
+        The notes that would have been played are recorded in
+        :attr:`audition_log` so a test can assert that a phrase fired
+        (or did not).
+        """
+        self._tick()
+        self.audition_log.append(tuple(notes))
 
     def send_sound_slots(
         self,

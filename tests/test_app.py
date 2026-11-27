@@ -300,6 +300,24 @@ class TestStructuralRules:
             ):
                 yield node
 
+    def _library_workers(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "ensqsqed",
+            "library.py",
+        )
+        with open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            if any(
+                (isinstance(d, ast.Call) and getattr(d.func, "id", "") == "work")
+                or getattr(d, "id", "") == "work"
+                for d in node.decorator_list
+            ):
+                yield node
+
     def test_there_are_workers_to_check(self):
         assert list(self._workers())
 
@@ -333,6 +351,40 @@ class TestStructuralRules:
                 ):
                     offenders.append(node.name)
         assert not offenders, f"worker(s) {offenders} set _busy themselves"
+
+    def test_library_has_workers_to_check(self):
+        assert list(self._library_workers())
+
+    def test_no_library_worker_touches_the_store_or_the_catalog(self):
+        offenders = []
+        for node in self._library_workers():
+            for inner in ast.walk(node):
+                if (
+                    isinstance(inner, ast.Attribute)
+                    and inner.attr in ("library", "favorites", "catalog", "_library")
+                    and isinstance(inner.value, ast.Name)
+                    and inner.value.id == "self"
+                ):
+                    offenders.append(node.name)
+        assert not offenders, (
+            f"library worker(s) {sorted(set(offenders))} reach a store; "
+            f"workers do MIDI and hand off"
+        )
+
+    def test_no_library_worker_sets_the_busy_flag_itself(self):
+        offenders = []
+        for node in self._library_workers():
+            for inner in ast.walk(node):
+                if (
+                    isinstance(inner, ast.Assign)
+                    and any(
+                        isinstance(t, ast.Attribute) and t.attr == "_busy"
+                        for t in inner.targets
+                    )
+                    and getattr(inner.value, "value", None) is True
+                ):
+                    offenders.append(node.name)
+        assert not offenders, f"library worker(s) {offenders} set _busy themselves"
 
 
 class TestDeviceInfo:

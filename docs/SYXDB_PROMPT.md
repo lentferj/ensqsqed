@@ -345,3 +345,18 @@ review phase.
   outside the allowlist); per-slot mapping is fully served by the
   CLI's `--sound ID=DST`. Flagged for the review phase.
   Status: done.
+- 2026-11-27 — T13 preview + audition: model
+  `opencode-go/beam-free`, in two rounds — the first round left
+  `tests/test_library_preview.py` as a placeholder and was sent back;
+  the completed round pinned 11 tests (edit-buffer dump logged and
+  nothing stored, named mismatch offsets, audition only under `p`,
+  fail-closed and locked-gate quietness, debounce fires once with
+  the last record, dialog cancels a pending preview, stale-report
+  drop, ui-state persistence). Accepted allowlist deviation:
+  `sq/config.py` gained the two ui-state keys
+  (`library_autopreview`/`library_autoplay`) — required by the
+  persistence acceptance; recorded here per the stop-and-say rule.
+  app.py needed no glue: the library screen owns its worker, and
+  `tests/test_app.py`'s structural AST rules now also cover
+  library.py's workers (no store touch, no self-set busy).
+  Status: done.

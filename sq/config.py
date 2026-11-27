@@ -166,6 +166,8 @@ def load_ui_state(path: Optional[str] = None) -> Dict[str, Any]:
         "import_store_permanently",
         "import_autoload_preview",
         "import_autoplay_preview",
+        "library_autopreview",
+        "library_autoplay",
     ):
         value = data.get(key)
         if type(value) is bool:
@@ -187,6 +189,8 @@ def save_ui_state(
     import_store_permanently: Any = UNSET,
     import_autoload_preview: Any = UNSET,
     import_autoplay_preview: Any = UNSET,
+    library_autopreview: Any = UNSET,
+    library_autoplay: Any = UNSET,
 ) -> None:
     """Save UI state (bank position, slot cursor, view mode, categories).
 
@@ -209,6 +213,8 @@ def save_ui_state(
         ("import_store_permanently", import_store_permanently),
         ("import_autoload_preview", import_autoload_preview),
         ("import_autoplay_preview", import_autoplay_preview),
+        ("library_autopreview", library_autopreview),
+        ("library_autoplay", library_autoplay),
     ):
         if value is not UNSET:
             changes[key] = value
