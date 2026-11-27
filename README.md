@@ -151,6 +151,11 @@ favourites database with ratings, tags and notes.
   with `t`, note with `n`, cycle views with `v` (all slots / bank
   favourites / all favourites).
 
+- **Sysex library** (`L`): a persistent store of sounds imported from
+  files or read off the unit, with its own favourites, ratings, tags,
+  notes, search and duplicate checker. See
+  [The sysex library](#the-sysex-library) below.
+
 - **Category filter** (`C`): narrow the list by the instrument's patch
   categories. Ratings and categories stack: "soft pads I rated 4+" is
   one filter over another.
@@ -220,6 +225,7 @@ favourites database with ratings, tags and notes.
   x effect
   p preset list
   I import
+  L library
   b backup
   M mode (sound / preset)
   t tags
@@ -670,6 +676,162 @@ three-Enter/Save path and is verified separately against the stored bank.
 `make hardware-test` sets the separate preset-restore gate: it captures the
 unit's current bank, restores all 80 slots through the production helper,
 and reads the stored bank back. It is destructive and never part of CI.
+
+## The sysex library
+
+`L` in the browser opens the **sysex library**: a local SQLite store of
+204-byte Ensoniq sound records. A file import or a device capture leaves a
+sound in this store instead of forgetting it when the app closes. Each row
+keeps its provenance (source kind, path, slot, group or `device`) and the
+same favourite, rating, tags and note that the browser's favourites carry.
+The file is `sysex-library.db`, beside `favorites.db` in the platform's
+application-data directory, so a `git clean` in a checkout cannot take it.
+It is versioned from the first release and refuses to open a file written
+by a newer schema rather than guessing at it.
+
+v1 stores **sounds only**. A preset is a different record (168 bytes, with
+an alert/ACK handshake and a sequence blob), so the schema's `kind` column
+is reserved for a preset kind added later without a migration; names and
+digests are left empty for a kind that has no name.
+
+### The `db-*` commands
+
+Every command takes `--db PATH` to override the store location; read-only
+commands need no device or write gate. `:memory:` is a special case used by
+the tests. The file commands read `.syx`, `.mid`, `.bin`, `.sqs` and `.lib`
+through the same reader as `sqcli read`.
+
+```sh
+sqcli db-import FILE [FILE...] --group G --dry-run --db PATH   # add --no-dupe-check | --discard
+sqcli db-list --search RE --favs --rating-at-least N --rating-exactly N \
+      --order id|name|rating|added --inactive --db PATH
+sqcli db-fav ID --db PATH          # toggle a row's favourite flag
+sqcli db-rate ID STARS --db PATH   # STARS is 0-5
+sqcli db-tag ID TAGS --db PATH     # replace a row's tags
+sqcli db-note ID TEXT --db PATH    # replace a row's note
+sqcli db-capture --slot N --favorites PATH --db PATH   # add --no-dupe-check | --discard
+sqcli db-dedupe --report --db PATH            # or --discard, not both
+sqcli db-send --sound ID=DST --search RE --favs --rating-at-least N \
+      --rating-exactly N --store-permanently --dry-run --yes --db PATH
+```
+
+- `db-import` inserts every sound from every given file. `--group G`
+  selects one source group; `--dry-run` lists the inserts and hits without
+  creating a store. The two duplicate flags are mutually exclusive.
+- `db-list` filters by name regex (`--search`), favourite, rating
+  (`--rating-at-least` / `--rating-exactly`) and shows id, display name,
+  stars, heart, source and a digest prefix. `--order` picks
+  `id`, `name`, `rating` or `added`; `--inactive` also shows soft-hidden
+  rows. An invalid regex is an error, not a silent no-match.
+- `db-capture` reads INT sounds into the library (all 80 slots, or the
+  named `--slot N` repeated for a subset). It is a device **read** and is
+  not gated: the SQ-R has no request for a sound by number, so each slot is
+  selected and then read, exactly as the existing single-sound backup does.
+  A slot that does not answer is named on stderr, leaves no row and does
+  not stop the sweep; the command exits 1 if any slot failed. With an
+  explicit `--favorites PATH`, each captured row gets a one-time copy of
+  that INT slot's favourite, rating, tags and note; without it no real
+  favourites store is opened. The duplicate flags are `db-import`'s.
+- `db-dedupe` is a report by default (`--report` is explicit too): it lists
+  each duplicate group and its best row and deletes nothing. `--discard`
+  deletes every non-best row, merging its annotations into the best.
+- `db-send` reuses the existing verified write path; there is no second
+  writer. `--sound ID=DST` (repeatable) maps a library row to an INT slot
+  0–79. With no `--sound`, the selected rows go to their own INT source
+  slots; a row without a valid source slot, a repeated destination, or an
+  id excluded by the search/rating filters is a usage error, never a
+  silent skip. By default a send loads the **Edit Sound buffer**; add
+  `--store-permanently` for the measured SAVE SOUND path. `--dry-run`
+  prints the plan without opening a device, and a real send requires the
+  write gate (`--yes`, or the prompt).
+- `db-fav`, `db-rate`, `db-tag` and `db-note` are offline annotation
+  commands; each checks the id first and names a missing id as an error.
+
+### Duplicates, names and tiers
+
+The fingerprint is a SHA-256 hex digest over the 204-byte record with the
+name bytes zeroed: bytes 177–190, the fourteen bytes that carry the sixteen
+7-bit name characters. The mask is derived from `sq.messages`' own
+`NAME_OFFSET` / `NAME_BYTES`, never a hardcoded 177, so a rename does not
+change the fingerprint and two sounds that differ only in name match. A
+second digest covers the raw record, name included. Short or over-long
+records are refused.
+
+There is **one tier** in v1, `full`: a hit means the sound content agrees
+with the name masked out, and the warning says `names differ` when the
+stored name is not the incoming one. The Ensoniq sound record has no
+per-sound FX field — effects live in presets, which this store does not
+hold — so there is no fx-only tier here. The `tier` column is reserved so a
+later volatile-field tier can be added without a migration.
+
+The policies, on `db-import` and `db-capture` and in the browser's import
+and capture flows, are:
+
+| Policy | Behaviour |
+| --- | --- |
+| default | check every sound; keep it and print a loud warning per hit, naming the matched row id, name and tier (TUI: a confirmation per hit) |
+| `--no-dupe-check` / bypass | insert every sound, no check and no warnings |
+| `--discard` / auto-discard | silently skip a `full` duplicate, keep everything else |
+
+Discarding a duplicate deletes that row. The survivor keeps the best
+rating and favourite of its group, and inherits tags, note and the earliest
+first-seen time only where it has none; tag lists are never concatenated.
+`set_active` soft-hides a row rather than deleting it (`--inactive` shows
+hidden rows again).
+
+A stored name is never rewritten. Two sounds may honestly share one, so a
+`#n` suffix is added **at render time only** when a name occurs more than
+once among the rows shown, ranked by id within that name group. The real
+name is always what reaches the unit; the suffix is not stored in the
+record.
+
+### The browser and its preview
+
+The library browser has a table of active sounds (id, name, ★, ♥, source,
+added) plus a detail line (full name, digests, provenance) and a separate
+status line. Keys:
+
+| key | action |
+| --- | --- |
+| `f` | toggle favourite |
+| `*` | set rating (0–5) |
+| `t` | edit tags |
+| `n` | edit note |
+| `/` | search by name regex |
+| `V` | rating filter |
+| `v` | cycle all / favourites only |
+| `s` | cycle the sort order (id / name / rating / added) |
+| `I` | import from a file into the library |
+| `c` | capture the unit's INT sounds into the library |
+| `D` | scan for duplicates and discard per group |
+| `i` | send the selected rows to the unit through the existing import flow |
+| `l` | preview the focused sound now |
+| `a` | toggle auto-preview on cursor move |
+| `p` | toggle auto-play (audition notes) |
+| `w` | toggle the write gate from inside the library |
+| `E` | erase the focused row after a danger confirmation |
+| `esc` | close (refused while an import, capture or dedupe chain is live) |
+| `q` | close (same refusal while a chain is live) |
+
+`w` toggles the **app's own** `EditGate` object, so arming inside the
+library stays armed after it closes. `a` and `p` are off by default and
+persist between runs in `config.toml` as `library_autopreview` and
+`library_autoplay`. Turning on `a` while the gate is locked says so once,
+at toggle time, rather than on every cursor move.
+
+Preview loads a record into the **Edit Sound buffer** with the type-02
+Single Sound Dump primitive (`send_sound_current`): no program change, no
+slot selection, no stored bank write. It reads the buffer back with
+`read_current_sound`, compares byte for byte and names any differing
+offsets; a missing or mismatched read-back is reported, never called a
+success. With `p` on, a short three-note phrase is played after a verified
+load, with note-offs and CC 123 sent even if the phrase fails; as with the
+single-import preview, set the unit to POLY or OMNI on its base channel,
+not MULTI. Preview is behind the `w` gate, checked on the main thread
+before the worker starts: `l` refuses loudly when locked, while auto-preview
+skips quietly after its 0.5 s debounce when locked, busy, or when a dialog
+is pushed over the library. The MIDI-only worker touches no store and holds
+the exchange; reports from a superseded preview are dropped.
 
 ## Command line
 

@@ -584,3 +584,102 @@ The firmware image settled what probing could only guess
   (remote: two presses, the app's "reload on unit" action)** → the
   changes take effect.
 
+## 14. The sysex library (2026-11-27)
+
+This section records why the library store, the `db-*` commands and the
+library browser are shaped the way they are. It is deliberately about the
+decisions: the API and every flag are listed in `README.md` §The sysex
+library. All of this was established from the specification and the
+sibling's run log, not from a new hardware measurement; the last paragraph
+says what is still open.
+
+**The fingerprint, and where the mask comes from.** `sound_digest` is
+SHA-256 hex over the 204-byte sound record with the name field cleared;
+`full_digest` is SHA-256 hex over the raw record. The cleared region is
+`NAME_OFFSET … NAME_OFFSET + NAME_BYTES − 1` — bytes 177–190 on this
+instrument, the fourteen bytes that pack sixteen 7-bit characters.
+Nothing repeats 177 as a literal in the store: `NAME_MASK_START` and
+`NAME_MASK_BYTES` are taken from `sq.messages.NAME_OFFSET` and
+`NAME_BYTES`, with `NAME_CHARS * 7 == NAME_BYTES * 8` (112 bits) as the
+cross-check, exactly as §3 established the encoding. `sq.presets` is the
+other side of the comparison, not a source for this mask: a preset name is
+sixteen separate bytes with a bit-7 decoration, a different layout, so
+borrowing its shape here would clear the wrong bytes. Clearing the name
+means a rename does not change the fingerprint — a "100% duplicate" is
+sound content identical with the name ignored — while `full_digest` still
+sees the name. A short or over-long record is refused like the import
+path does; nothing is truncated. The mask and both digests are pinned by
+round-trip tests, including a walk over every bit of the masked region.
+
+**There is no per-sound FX tier here, and the tier column is reserved.**
+On the sibling's Alesis the second tier existed because the program record
+carries "Sound effect level"/"Sound effect bus" bits; the Ensoniq sound
+record does not. Effects live in presets (`sq.presets`' effect block), and
+this store does not hold presets in v1. `SyxMatch.tier` is therefore always
+`"full"`, and `tier` is written to the schema but unused. This is not a
+missing feature to invent: a later volatile-field tier can occupy the
+existing column without backfilling the table, the migration the sibling
+had to do. For the same reason v1 holds sounds only: `kind` stays
+`"sound"`, and a later `kind = "preset"` (168 bytes, sequence blob,
+alert/ACK handshake) needs no schema change. Non-sound kinds leave the
+name and digest columns empty.
+
+**Preview is an edit-buffer load, not a store write.** `l` sends the
+record through `SqBridge.send_sound_current` — a type-02 Single Sound Dump
+with no preceding program change — into the Edit Sound buffer, the same
+primitive the single-import preview uses. Nothing is stored and no slot is
+selected; `read_current_sound` reads the buffer back and comparison is
+exact, with a mismatch reported as the list of differing offsets (or as
+"no read-back" / a length difference). The SQ-R's possible byte rewrites on
+load are *not* established here (last paragraph), so exact comparison is
+kept rather than a tolerance nobody has measured. Auto-play, when `p` is
+on, calls `audition_notes` only after a verified read-back; note-offs and
+CC 123 are sent in a `finally`. The gate is checked on the main thread
+before the worker exists, and the worker is MIDI-only and holds the
+exchange; a locked gate refuses the explicit preview loudly and skips
+auto-preview quietly, with the `a` toggle reporting the gate state once.
+
+**Duplicate tiers and policies.** Matches are grouped by `sound_digest`;
+the tier a hit carries is `full` in v1. `discard` deletes the duplicate
+row; when a survivor is named the merge takes the best rating and either
+favourite, fills tags and note from the discarded row only where the
+survivor has none, and takes the earliest `imported_at`. Tag lists are
+never concatenated. In a duplicate group the best row is the highest
+rating, then favourite, then earliest first-seen, then lowest id — a total
+order, so two runs agree. The CLI policies are bypass (`--no-dupe-check`:
+no check, no warnings), auto-discard (`--discard`: skip a `full` hit
+silently), and the default: keep the record but print one warning line per
+hit, naming the matched row id, name and tier, and noting when the names
+differ. The TUI asks per hit instead. Names are never mutated: a `#n`
+suffix is computed by `display_names` at render time only, and only when a
+name occurs more than once among the rows shown; the real name is what is
+stored and what reaches the unit. `active` is a soft hide, not a delete.
+
+**Duck-typed store coercion and name-based screen comparisons.** The
+browser accepts a store, a path or `None` and coerces by surface —
+`callable(getattr(value, "list_records", None))` — by the same discipline
+the app already uses to inject favourites. It does not `isinstance` against
+its own class, and it never calls `str()` on something not provably a
+path: the sibling once created a SQLite file named after an object's
+`repr`. TUI tests assert screen identity with `type(screen).__name__`
+rather than imported class identity, and patch through the importing
+module's binding (`monkeypatch.setattr(library.mod, ...)`), not through a
+fresh import — on the sibling a mid-suite `sys.modules` eviction made a
+patch land on the wrong module and the test pass vacuously. The lessons
+cost nothing here and are kept as rules.
+
+**Hardware verification is PENDING.** No hardware pass of the library has
+been made in this run. On 2026-11-27 an `autodetect` sweep probed every
+interface group and the unit did not answer. That is an open testing
+condition, not a finding about the protocol or the library: no `db-capture`
+read-back, no gated `db-send` read-back, no edit-buffer preview and no
+`audition_notes` firing have been observed on the unit, and no backup path
+has been recorded for such a pass. In particular **whether the SQ-R Plus
+rewrites any sound bytes on edit-buffer load is still unestablished**;
+there is no byte-offset result to write down yet and none is claimed.
+Before this can be called hardware-verified the plan's protocol still has
+to run: a full backup under `backup_root` (never `/tmp`), its exact path in
+the run log, then reads, then one gated write and preview with read-back,
+then a verified restore of anything that should not persist. Tracked as an
+open item in `TODO.md`.
+

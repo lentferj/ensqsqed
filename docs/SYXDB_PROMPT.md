@@ -360,3 +360,12 @@ review phase.
   `tests/test_app.py`'s structural AST rules now also cover
   library.py's workers (no store touch, no self-set busy).
   Status: done.
+- 2026-11-27 — T14 docs: model `opencode/hy4-flash-free`. Documentation
+  only (README §The sysex library and key legend; TODO §2026-11-27 with
+  new entries only; RESOLUTION_NOTES §14); no code, tests or baselines
+  touched; this task did not re-run the suite, and no baseline is lowered.
+  Commit by orchestrator. Recorded as
+  an open item, not a finding: the library's hardware pass has not run —
+  the 2026-11-27 `autodetect` sweep probed every interface group and the
+  unit did not answer — so no edit-buffer byte-rewrite result is claimed.
+  Status: done, hardware verification PENDING.

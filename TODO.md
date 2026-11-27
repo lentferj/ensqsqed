@@ -6,6 +6,37 @@
 What is open. *How* anything was resolved goes in
 `docs/RESOLUTION_NOTES.md`.
 
+## Status, 2026-11-27 (sysex library)
+
+The sysex library — the `db-*` commands, the `L` browser and the
+edit-buffer preview — is implemented and synthetic-tested. These items are
+still open; `docs/RESOLUTION_NOTES.md` §14 records how the shipped shape
+was decided, not what remains to be done.
+
+- **Hardware verification of the library is pending.** On 2026-11-27 an
+  `autodetect` sweep probed every interface group and the unit did not
+  answer. Nothing about the library has been confirmed against hardware in
+  this run: no `db-capture` read-back, no gated `db-send` write with
+  read-back, no edit-buffer preview with read-back, no `audition_notes`.
+  Run the plan's protocol once the unit answers: full backup under
+  `backup_root` first (never `/tmp`), exact path in the run log, reads
+  first; then one gated `db-send --sound ID=DST`, one preview and one
+  audition, each verified; then restore whatever should not persist and
+  verify by read-back. Whether the SQ-R Plus rewrites any sound bytes on
+  edit-buffer load is still unknown — exact comparison with named offsets
+  stays until it is measured. This is an open item, not a finding.
+- **Reserved preset kind in the library store.** v1 stores sounds only;
+  `kind = 'preset'` is a schema axis, not a feature. Decide later whether
+  to add a 168-byte preset kind (sequence blob, alert/ACK handshake; name
+  and digest columns stay empty for a kind with no name). The point of the
+  column is that adding it needs no schema migration.
+- **Ambiguous library → unit selection opens the plain single-sound import
+  map.** The `i` flow falls back to `SingleImportScreen` with no pre-filled
+  assignments when more than one library row would map to the same slot;
+  `import_single.py` exposes no prefill API. Per-slot mapping is served by
+  `db-send --sound ID=DST`. Decide whether to add a prefill route or accept
+  the fallback as final (flagged by T12 in the run log).
+
 ## Status, 2026-10-22 (store assist)
 
 The MULTI-mode feature landed on `feature/multi-and-fx`: the unit's 80
