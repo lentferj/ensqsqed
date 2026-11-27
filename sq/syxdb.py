@@ -350,7 +350,10 @@ class SyxLibrary:
         if not 0 <= rating <= 5:
             raise ValueError(f"rating {rating} for a new record is outside 0-5")
         data = _sound_bytes(record)
-        label = (m.sound_name(data) if name is None else name).strip()
+        # An instrument name keeps its leading centring spaces -- the rest
+        # of the program strips only the trailing padding -- while a
+        # human-supplied name is stripped on both ends.
+        label = m.sound_name(data).rstrip() if name is None else name.strip()
         with self._db.transaction():
             self._db.execute(
                 "INSERT INTO records "
@@ -393,7 +396,7 @@ class SyxLibrary:
 
     def find_matches(self, record: bytes | Sequence[int]) -> list[SyxMatch]:
         data = _sound_bytes(record)
-        name = m.sound_name(data).strip()
+        name = m.sound_name(data).rstrip()
         digest = sound_digest(data)
         rows = self._db.execute(
             f"SELECT {_COLUMS} FROM records "  # noqa: S608

@@ -230,6 +230,17 @@ class TestInsertAndGet:
         assert stored.name == "Renamed"
         assert stored.name_key == "renamed"
 
+    def test_a_derived_name_keeps_its_leading_centring(self, library):
+        # The instrument centres its names; the rest of the program only
+        # strips the trailing padding, and the library matches that.
+        row_id = _insert(library, _record("  Chime Wash"))
+
+        stored = library.get(row_id)
+
+        assert stored is not None
+        assert stored.name == "  Chime Wash"
+        assert stored.name_key == "  chime wash"
+
     def test_annotations_can_be_stored_with_a_new_row(self, library):
         row_id = library.insert_sound(
             _record("Chime Wash"),
@@ -583,6 +594,16 @@ class TestFindMatches:
         # Both records share the same sound digest because the name is masked.
         assert len(matches) == 1
         assert matches[0].names_differ is True
+
+    def test_find_matches_compares_centred_names_as_stored(self, library):
+        # A centred name compares against the stored centring as-is: an
+        # incoming record with the unit's leading spaces is not "different".
+        record = _record("  Night Pad")
+        row_id = _insert(library, record)
+        matches = library.find_matches(record)
+        assert len(matches) == 1
+        assert matches[0].row.id == row_id
+        assert matches[0].names_differ is False
 
 
 class TestDuplicateGroups:

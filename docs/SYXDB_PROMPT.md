@@ -409,3 +409,13 @@ review phase.
 +  with "busy — a chain is live" while a chain runs and auto-preview
 +  stays quiet. New tests for both. Suite 1001 → 1004 passed, 12
 +  skipped; make check green. Status: pass 3 fixed.
++- 2026-11-27 — Review pass 4 (confirmation, fresh-context subagent,
++  `opencode-go/beam-free`, full `master..sysex-db` diff): 1 minor
++  finding: `sq/syxdb.py` derived the stored name and the
++  duplicate-comparison name with `.strip()`, stripping the leading
++  centring spaces the instrument puts in its names, while every other
++  call site uses `.rstrip()` (trailing padding only). Fixed: derived
++  names keep their centring (supplied human names still strip both
++  ends); `find_matches` compares centred names as stored. New tests:
++  derived-name centring, match comparison. Suite 1004 → 1006 passed,
++  12 skipped; make check green. Status: pass 4 fixed.
