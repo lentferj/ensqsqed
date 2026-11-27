@@ -265,3 +265,25 @@ async def test_permanent_store_defaults_off_and_calls_store_primitive(device, tm
         await pilot.pause()
         assert await _wait_until(pilot, lambda: len(stores) == 1)
     store.close()
+
+
+async def test_a_bracket_in_a_failed_send_is_literal(device, tmp_path):
+    """A failure's exception text is escaped on the app's status line."""
+    names = [f"Tone {index:02d}" for index in range(SOUNDS)]
+    store, _ = _make_library(tmp_path, names)
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store, allow_write=True)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._import_done(
+            "library",
+            "INT",
+            {},
+            SimpleNamespace(path="invented.syx"),
+            SimpleNamespace(verified=False, diff_slots=()),
+            ValueError("[boom] wrote nothing"),
+        )
+        await pilot.pause()
+        status = str(app.query_one("#status").content)
+        assert status.startswith("import not sent: ")
+        assert "\\[boom] wrote nothing" in status
+    store.close()

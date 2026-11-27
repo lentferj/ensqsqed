@@ -389,3 +389,13 @@ review phase.
   messages reaching `_say` unescaped). Fixed: escape at the message
   build site; new bracket-is-literal test. Suite 998 → 999 passed,
   12 skipped. Committed as this fix commit. Status: pass 1 fixed.
++- 2026-11-27 — Review pass 2 (confirmation, fresh-context subagent,
++  `opencode-go/beam-free`, full `master..sysex-db` diff): 2 minor
++  findings: the failed-library-send path in `ensqsqed/app.py`
++  interpolated the exception into `notify_status`/`_say` unescaped;
++  and the hand-rolled bracket escapers (app/library/file_picker)
++  missed backslash-adjacent cases. Fixed: all three escapers now
++  delegate to `textual.markup.escape`, and the send-failure messages
++  are escaped at the build site. New tests: backslash-before-bracket
++  detail, failed-send status line. Suite 999 → 1001 passed, 12
++  skipped; make check green. Status: pass 2 fixed.

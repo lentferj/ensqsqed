@@ -36,6 +36,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Checkbox, DataTable, Input, Label, Static
 
@@ -88,9 +89,10 @@ def _literal(text: Any) -> str:
 
     Names, tags, notes, paths and regex errors all pass through here before
     they reach a Textual widget, so a square bracket in a stored name
-    cannot be read as markup.  The backslash is Textual's own escape.
+    cannot be read as markup.  The framework escaper also handles the
+    backslashes that would otherwise turn into escapes themselves.
     """
-    return str(text).replace("[", "\\[")
+    return markup_escape(str(text))
 
 
 def _coerce_library(value: Any) -> SyxLibrary:

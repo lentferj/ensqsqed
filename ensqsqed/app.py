@@ -62,6 +62,7 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import (
     Checkbox,
@@ -645,10 +646,11 @@ def _plain(text: str) -> str:
     """``text`` as markup that renders as exactly itself.
 
     A preset's name is sixteen bytes the unit wrote, and a name holding
-    a square bracket would otherwise be read as markup.  The backslash is
-    Textual's own escape; the sibling screens have the same helper.
+    a square bracket would otherwise be read as markup.  The framework
+    escaper also handles the backslashes that would otherwise turn into
+    escapes themselves; the sibling screens have the same helper.
     """
-    return text.replace("[", "\\[")
+    return markup_escape(str(text))
 
 
 #: The two editor screens, which share one write path.
@@ -5696,11 +5698,11 @@ class EnsqsqedApp(App):
         """
         if failure is not None:
             self._pop_wait()
-            self.notify_status(f"import not sent: {failure}", refused=True)
+            self.notify_status(f"import not sent: {_plain(failure)}", refused=True)
             screen = getattr(self, "_library_send_screen", None)
             if screen is not None:
                 with contextlib.suppress(AttributeError):
-                    screen._say(f"import not sent: {failure}", refused=True)
+                    screen._say(f"import not sent: {_plain(failure)}", refused=True)
             self._library_send_screen = None
             return
         verified = getattr(result, "verified", False)

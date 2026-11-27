@@ -250,3 +250,25 @@ async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
         text = str(detail.content)
         assert "\\[" in text
     store.close()
+
+
+async def test_a_backslash_before_a_bracket_is_still_literal(device, tmp_path):
+    """A backslash that would form a markup escape is doubled too."""
+    store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
+    store.insert_sound(
+        _record("Slash Sound", 0),
+        source_kind="a\\[b\\",
+        source_path="invented.syx",
+        source_slot=0,
+        source_label="test",
+    )
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("L")
+        await pilot.pause()
+        screen = app.screen
+        detail = screen.query_one("#library-detail")
+        text = str(detail.content)
+        assert "a\\[b\\\\" in text
+    store.close()

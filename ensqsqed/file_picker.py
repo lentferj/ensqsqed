@@ -48,6 +48,7 @@ from typing import List, Optional, Tuple
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
+from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Label, Static
 
@@ -97,9 +98,11 @@ def _literal(text: str) -> str:
     """``text`` as markup that renders as exactly itself.
 
     A file called ``take[1].syx`` must keep its bracket in a table cell
-    instead of being read as a tag and losing it.
+    instead of being read as a tag and losing it.  The framework escaper
+    also handles the backslashes that would otherwise turn into escapes
+    themselves.
     """
-    return text.replace("[", "\\[")
+    return markup_escape(text)
 
 
 def _sort_key(entry: _Entry) -> Tuple[int, str]:
