@@ -443,3 +443,23 @@ review phase.
 +  (also settling whether the unit rewrites bytes on edit-buffer
 +  load) → verified restore. This gates the definition-of-done
 +  checklist.
++- 2026-11-27 — Hardware verification (orchestrator, unit powered and
++  connected): the unit answered on `ESI M4U eX` (send 72:1, receive
++  72:0, device byte 10, printed as "base channel 11" via +1). Full
++  backup first:
++  `/home/lentferj/temp/sqr_backup/everything_20261127-151417.syx`
++  (68,627 bytes) + carda/cardb sound dumps + preset labels, same
++  directory. Reads: `db-capture` → 80 sounds, 3 duplicate warnings;
++  `db-dedupe` independently agrees (3 groups, all full); `db-list`
++  shows centred names as stored. Gated writes: non-permanent
++  `db-send --sound 1=5` FAILED read-back as the `SoundBankWrite`
++  docstring predicts (type-02 lands in the edit buffer, slot
++  unchanged) — slot 5 proven byte-identical to the pre-send backup,
++  so no damage. **Edit-buffer load read back byte-for-byte exact,
++  204/204 — the unit rewrites nothing on load**; the preview's exact
++  comparison is now measured. `db-send --sound 1=5
++  --store-permanently` verified ok; one `audition_notes` phrase
++  (C4-G4-C5) played and released. Slot 5 restored from the backup
++  via `store_sound_slots` (verified, empty diff); post-restore bank
++  byte-identical to the backup. Definition-of-done hardware gate:
++  passed. Status: done.

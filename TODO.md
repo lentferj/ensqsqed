@@ -13,18 +13,26 @@ edit-buffer preview — is implemented and synthetic-tested. These items are
 still open; `docs/RESOLUTION_NOTES.md` §14 records how the shipped shape
 was decided, not what remains to be done.
 
-- **Hardware verification of the library is pending.** On 2026-11-27 an
-  `autodetect` sweep probed every interface group and the unit did not
-  answer. Nothing about the library has been confirmed against hardware in
-  this run: no `db-capture` read-back, no gated `db-send` write with
-  read-back, no edit-buffer preview with read-back, no `audition_notes`.
-  Run the plan's protocol once the unit answers: full backup under
-  `backup_root` first (never `/tmp`), exact path in the run log, reads
-  first; then one gated `db-send --sound ID=DST`, one preview and one
-  audition, each verified; then restore whatever should not persist and
-  verify by read-back. Whether the SQ-R Plus rewrites any sound bytes on
-  edit-buffer load is still unknown — exact comparison with named offsets
-  stays until it is measured. This is an open item, not a finding.
+- **Hardware verification of the library — DONE 2026-11-27.** The unit
+  answered on `ESI M4U eX` (send 72:1, receive 72:0, device byte 10 —
+  the CLI prints "base channel 11" as `channel + 1`; a script that
+  passes the printed number gets silence, by design). The plan's
+  protocol ran end to end: full backup to
+  `/home/lentferj/temp/sqr_backup/everything_20261127-151417.syx`
+  (+ per-card dumps and preset labels, same directory), then reads
+  (`db-capture`: 80 sounds, 3 duplicate warnings; `db-dedupe` agrees),
+  then gated writes: the non-permanent `db-send --sound 1=5` reports
+  FAILED read-back — the already-measured edit-buffer semantics, slot
+  proven untouched byte-for-byte; the preview primitive read the
+  edit buffer back **byte-for-byte identical (204/204)** — the unit
+  rewrites **nothing** on edit-buffer load, so exact comparison stays;
+  `db-send --store-permanently --sound 1=5` verified ok; one
+  `audition_notes` phrase played and released. Slot 5 was then restored
+  from the backup with `store_sound_slots` (verified) and the post-state
+  is byte-identical to the backup. Remaining hardware wish: none for
+  the library; the hardware-gated bank-write suite
+  (`ENSQSQED_HW_BANK_WRITE=1`) can now run against a known-good
+  procedure too.
 - **Reserved preset kind in the library store.** v1 stores sounds only;
   `kind = 'preset'` is a schema axis, not a feature. Decide later whether
   to add a 168-byte preset kind (sequence blob, alert/ACK handshake; name

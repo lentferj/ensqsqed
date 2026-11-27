@@ -668,18 +668,28 @@ fresh import — on the sibling a mid-suite `sys.modules` eviction made a
 patch land on the wrong module and the test pass vacuously. The lessons
 cost nothing here and are kept as rules.
 
-**Hardware verification is PENDING.** No hardware pass of the library has
-been made in this run. On 2026-11-27 an `autodetect` sweep probed every
-interface group and the unit did not answer. That is an open testing
-condition, not a finding about the protocol or the library: no `db-capture`
-read-back, no gated `db-send` read-back, no edit-buffer preview and no
-`audition_notes` firing have been observed on the unit, and no backup path
-has been recorded for such a pass. In particular **whether the SQ-R Plus
-rewrites any sound bytes on edit-buffer load is still unestablished**;
-there is no byte-offset result to write down yet and none is claimed.
-Before this can be called hardware-verified the plan's protocol still has
-to run: a full backup under `backup_root` (never `/tmp`), its exact path in
-the run log, then reads, then one gated write and preview with read-back,
-then a verified restore of anything that should not persist. Tracked as an
-open item in `TODO.md`.
+**Hardware verification ran 2026-11-27.** The unit answered on
+`ESI M4U eX` (send `72:1`, receive `72:0`, device byte 10 — printed as
+"base channel 11" via `channel + 1`). The protocol ran in order. Full
+backup first: `/home/lentferj/temp/sqr_backup/everything_20261127-151417.syx`
+(68,627 bytes) plus `carda_sounds_…`/`cardb_sounds_…` and
+`preset_labels_…` in the same directory. Reads: `db-capture` inserted
+80 sounds into a throwaway db with 3 duplicate warnings, and
+`db-dedupe` independently reported the same 3 groups, all
+`full (100% duplicate)`; `db-list` shows the centred names as stored.
+Writes: the non-permanent `db-send --sound 1=5` reported FAILED
+read-back, exactly as the `SoundBankWrite` docstring predicts — a
+type-02 dump lands in the edit buffer and the stored slot is unchanged;
+a fresh capture proved slot 5 byte-identical to the pre-send backup, so
+the failure is the verification model, not damage. **The edit-buffer
+load is byte-for-byte exact: 204/204 bytes read back identical, so the
+SQ-R Plus rewrites nothing on edit-buffer load** and the preview's
+exact comparison is measured, not assumed.
+`db-send --sound 1=5 --store-permanently` (the SAVE SOUND path)
+verified ok by slot read-back, one `audition_notes` phrase (C4-G4-C5)
+played and released with note-offs and CC 123 in the `finally`, and
+slot 5 was restored from the backup with `store_sound_slots`
+(`verified=True`, empty diff), the post-restore bank read byte-identical
+to the backup. The library is hardware-verified; no open item remains
+from the protocol.
 
