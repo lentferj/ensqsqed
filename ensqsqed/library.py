@@ -356,7 +356,7 @@ class LibraryScreen(ModalScreen[None]):
         try:
             self._rows = self._visible_rows()
         except ValueError as exc:
-            self._say(str(exc), refused=True)
+            self._say(_literal(exc), refused=True)
             self._rows = []
             return
         names = self._library.display_names(self._rows)
@@ -403,7 +403,7 @@ class LibraryScreen(ModalScreen[None]):
             detail.update("no record selected")
             return
         added = time.strftime("%Y-%m-%d %H:%M", time.localtime(row.imported_at))
-        source = row.source_kind or "-"
+        source = _literal(row.source_kind or "-")
         if row.source_label:
             source += f" {_literal(row.source_label)}"
         if row.source_slot is not None:
@@ -483,7 +483,7 @@ class LibraryScreen(ModalScreen[None]):
             try:
                 self._library.set_rating(row.id, value)
             except (ValueError, KeyError) as exc:
-                self._say(str(exc), refused=True)
+                self._say(_literal(exc), refused=True)
                 return
             self._refresh()
             self._say(f"rating set to {value}")
@@ -546,11 +546,11 @@ class LibraryScreen(ModalScreen[None]):
             try:
                 self._library.list_records(search=needle)
             except ValueError as exc:
-                self._say(str(exc), refused=True)
+                self._say(_literal(exc), refused=True)
                 return
             self._search = needle
             self._refresh()
-            self._say(f"search: {needle}")
+            self._say(f"search: {_literal(needle)}")
 
         self.app.push_screen(
             _PromptScreen("Search by name (regex):", self._search or ""), done
@@ -623,7 +623,7 @@ class LibraryScreen(ModalScreen[None]):
             try:
                 self._library.discard(row.id)
             except (ValueError, KeyError) as exc:
-                self._say(str(exc), refused=True)
+                self._say(_literal(exc), refused=True)
                 return
             self._refresh()
             self._say(f"erased record {row.id}")
@@ -1043,7 +1043,7 @@ class LibraryScreen(ModalScreen[None]):
         message = f"inserted {inserted}, skipped {skipped}"
         if self._capture_active and self._capture_failures:
             named = "; ".join(self._capture_failures)
-            message += f"; failed: {named}"
+            message += f"; failed: {_literal(named)}"
         self._chain_live = False
         self._chain_token = None
         self._import_token = None
@@ -1062,7 +1062,7 @@ class LibraryScreen(ModalScreen[None]):
         try:
             groups = self._library.duplicate_groups()
         except Exception as exc:  # a broken store refuses, not crashes
-            self._say(str(exc), refused=True)
+            self._say(_literal(exc), refused=True)
             return
         if not groups:
             self._say("no duplicates")
@@ -1355,7 +1355,7 @@ class LibraryScreen(ModalScreen[None]):
         self._preview_in_flight = False
         self._preview_token = None
         if failure is not None:
-            self._say(f"preview: {failure}", refused=True)
+            self._say(f"preview: {_literal(failure)}", refused=True)
             return
         if readback is not None and bytes(readback) == bytes(raw):
             message = "preview verified"
@@ -1371,7 +1371,7 @@ class LibraryScreen(ModalScreen[None]):
             message = "preview mismatch: differing offset(s) " + ", ".join(offsets)
         if autoplay:
             if autoplay_failure is not None:
-                message += f"; autoplay failed: {autoplay_failure}"
+                message += f"; autoplay failed: {_literal(autoplay_failure)}"
             elif message.startswith("preview verified"):
                 message += "; notes played"
         refused = not message.startswith("preview verified")

@@ -382,3 +382,10 @@ review phase.
   selection fallback stays glue-only with no prefill API; the T13
   `sq/config.py` ui-state keys are required by persistence; hardware
   verification remains PENDING. Status: done.
+- 2026-11-27 — Review pass 1 (fresh-context subagent,
+  `opencode-go/beam-free`, full `master..sysex-db` diff): 2 minor
+  findings, both `_literal()` coverage in `ensqsqed/library.py`
+  (source_kind in the detail line; exception/capture/preview
+  messages reaching `_say` unescaped). Fixed: escape at the message
+  build site; new bracket-is-literal test. Suite 998 → 999 passed,
+  12 skipped. Committed as this fix commit. Status: pass 1 fixed.

@@ -228,3 +228,25 @@ async def test_library_path_coercion(device, tmp_path):
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         assert app.screen.library.count() == 1
+
+
+async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
+    """A bracket-carrying source kind is escaped where the detail is built."""
+    store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
+    store.insert_sound(
+        _record("Bracket Sound", 0),
+        source_kind="[b] kind",
+        source_path="invented.syx",
+        source_slot=0,
+        source_label="test",
+    )
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("L")
+        await pilot.pause()
+        screen = app.screen
+        detail = screen.query_one("#library-detail")
+        text = str(detail.content)
+        assert "\\[" in text
+    store.close()
