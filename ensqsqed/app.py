@@ -4916,7 +4916,7 @@ class EnsqsqedApp(App):
         if not self._gate.armed:
             message = self._gate.refuse("the send")
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=True)
             self.notify_status(message, refused=True)
             return
@@ -4965,7 +4965,7 @@ class EnsqsqedApp(App):
         if not self._gate.armed:
             message = self._gate.refuse("the send")
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=True)
             self.notify_status(message, refused=True)
             self._library_send_screen = None
@@ -4973,7 +4973,7 @@ class EnsqsqedApp(App):
         if not hasattr(self.device, "send_sound_slots"):
             message = "send not sent: this device has no sound-write path"
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=True)
             self.notify_status(message, refused=True)
             self._library_send_screen = None
@@ -4981,7 +4981,7 @@ class EnsqsqedApp(App):
         if store_permanently and not hasattr(self.device, "store_sound_slots"):
             message = "send not stored: this device has no permanent-save path"
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=True)
             self.notify_status(message, refused=True)
             self._library_send_screen = None
@@ -4989,7 +4989,7 @@ class EnsqsqedApp(App):
         if not self._exchange.acquire(blocking=False):
             message = "send: busy"
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=True)
             self.notify_status(message, refused=True)
             self._library_send_screen = None
@@ -5699,7 +5699,7 @@ class EnsqsqedApp(App):
             self.notify_status(f"import not sent: {failure}", refused=True)
             screen = getattr(self, "_library_send_screen", None)
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(f"import not sent: {failure}", refused=True)
             self._library_send_screen = None
             return
@@ -5723,7 +5723,7 @@ class EnsqsqedApp(App):
             self.notify_status(message)
             screen = getattr(self, "_library_send_screen", None)
             if screen is not None:
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(AttributeError):
                     screen._say(message, refused=bool(diffs))
             self._library_send_screen = None
             return

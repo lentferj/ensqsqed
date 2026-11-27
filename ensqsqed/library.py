@@ -405,7 +405,7 @@ class LibraryScreen(ModalScreen[None]):
         added = time.strftime("%Y-%m-%d %H:%M", time.localtime(row.imported_at))
         source = row.source_kind or "-"
         if row.source_label:
-            source += f" {row.source_label}"
+            source += f" {_literal(row.source_label)}"
         if row.source_slot is not None:
             source += f" slot {row.source_slot}"
         if row.source_path:

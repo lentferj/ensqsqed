@@ -369,3 +369,16 @@ review phase.
   the 2026-11-27 `autodetect` sweep probed every interface group and the
   unit did not answer — so no edit-buffer byte-rewrite result is claimed.
   Status: done, hardware verification PENDING.
+- 2026-11-27 — T15 QA: model `opencode-go/beam-free`. `make check` green:
+  **998 passed, 12 skipped** (baseline held). Demo smoke via synthetic
+  `.syx` (invented names) in a temp dir: db-import inserted 2 rows with
+  one duplicate warning; db-list --search showed both; db-dedupe --report
+  listed the group; db-send without `--yes` refused ("nothing sent");
+  db-send --dry-run printed the plan without a device. Small fixes:
+  `_literal()` now wraps `source_label` in the detail line
+  (`ensqsqed/library.py`); the seven `contextlib.suppress(Exception)`
+  guards around `screen._say` in `app.py`'s library glue narrowed to
+  `AttributeError`. Accepted deviations (unchanged): T12's ambiguous-
+  selection fallback stays glue-only with no prefill API; the T13
+  `sq/config.py` ui-state keys are required by persistence; hardware
+  verification remains PENDING. Status: done.
