@@ -419,3 +419,27 @@ review phase.
 +  ends); `find_matches` compares centred names as stored. New tests:
 +  derived-name centring, match comparison. Suite 1004 → 1006 passed,
 +  12 skipped; make check green. Status: pass 4 fixed.
++- 2026-11-27 — Review pass 5 (confirmation, fresh-context subagent,
++  `opencode-go/beam-free`, full `master..sysex-db` diff): NO FINDINGS
++  at minor severity or above. Reviewer verified the whole diff (store,
++  fingerprints, duplicate API, CLI db-* commands, TUI screens,
++  preview/audition, demo, docs): markup escaping consistent via
++  `textual.markup.escape`, SQL parameterized, name centring matches
++  the pass-4 fix, TUI worker/store invariants hold. Suite 1006
++  passed, 12 skipped (~6.8 min); make lint, make typecheck clean.
++  Confirmation gate met: passes 1–4 found 7 minor findings, all
++  fixed and each covered by a new regression test; pass 5 confirms
++  clean. Status: done.
++- 2026-11-27 — Whole-run summary: all 15 task cards implemented and
++  committed on `sysex-db`; waves W0–W4 green; review phase closed
++  (5 passes, last one clean). Suite moved 998 → 1006 passed, 12
++  skipped against master's baseline; `make check` fully green. Fix
++  commits: 593725a (pass 1), 9712b90 (pass 2), 84ea279 (pass 3),
++  f0509c6 (pass 4). OPEN ITEM: hardware verification PENDING — the
++  autodetect sweep probed every interface group and the unit did not
++  answer (likely powered off or unplugged). Protocol is recorded
++  above: full backup under backup_root (never /tmp) → db-capture
++  reads → gated db-send --sound ID=DST + preview with read-back
++  (also settling whether the unit rewrites bytes on edit-buffer
++  load) → verified restore. This gates the definition-of-done
++  checklist.
