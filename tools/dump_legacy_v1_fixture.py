@@ -8,31 +8,25 @@
 # the terms of the GNU General Public License as published by the Free
 # Software Foundation, either version 2 of the License, or (at your option)
 # any later version.
-#
-# ensqsqed is distributed in the hope that it will be useful, but WITHOUT ANY
-# WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
-# FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
-# details.
 
-"""Write a small library through the legacy v1 store, byte for byte.
+"""Write the legacy v1 store fixture by pinning its shape directly.
 
-The fixture this writes is the input to the migration and digest tests on
-the library side: a real file from ensqsqed's own ``sq.syxdb``, not one
-hand-assembled in a test. Building it through the store is what pins the
-digests to the recipe the project actually used -- the sound key with the
-name field zeroed, the full key over the raw bytes -- instead of to a
-test's idea of that recipe.
+The legacy store is gone from this branch: ``sq.syxdb`` is now the thin
+binding over the shared library, so building the fixture through it would
+write the shared schema (``extra_digest``, schema 1 of the library) instead
+of the legacy v1 shape. This tool therefore writes the legacy file shape
+itself, column for column, so the committed fixture stays an honest image
+of what ensqsqed used to ship. The fixture is the frozen artifact; the
+library-side test (``tests/test_syxdb_legacy_v1_fixture.py``) proves the
+migration over it.
 
-Everything is fixed: the records are invented, the names are written with
-:func:`sq.messages.encode_name`, and every row's ``imported_at`` comes from
-one patched clock. Running the tool twice therefore produces the same
-bytes, which is what lets the file be committed and compared.
-
-The rows cover the cases the digest test needs. Two records share every
-byte but the name (one sound, two labels), and a third shares the first
-record's name but flips one byte outside the name field (two sounds, one
-label). Annotations vary across the rows: a favourite, several ratings,
-tags, notes, and one soft-hidden row.
+The contents are not invented here twice: the records are the same invented
+ones the old tool wrote, the names go through :func:`sq.messages.encode_name`,
+and the digests come from the shared digest arithmetic
+(:func:`sq.syxdb.sound_digest` / :func:`sq.syxdb.full_digest`), which is the
+legacy algorithm. Everything else is fixed: the rows below, the annotations,
+the active flags and the :data:`IMPORTED_AT` stamp. Running the tool twice
+therefore produces the same bytes.
 
 Usage::
 
@@ -40,9 +34,9 @@ Usage::
     python tools/dump_legacy_v1_fixture.py --force
     python tools/dump_legacy_v1_fixture.py /tmp/legacy.db
 
-The store is closed normally, so SQLite checkpoints the WAL and removes
-its sidecars; the tool refuses to leave a ``-wal`` or ``-shm`` file behind
-and says so instead of writing a half-checkpointed fixture.
+The store is closed normally, so SQLite checkpoints the WAL and removes its
+sidecars; the tool refuses to leave a ``-wal`` or ``-shm`` file behind and
+says so instead of writing a half-checkpointed fixture.
 """
 
 from __future__ import annotations
@@ -54,7 +48,6 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -81,6 +74,39 @@ NON_NAME_BYTE = 40
 #: The flip applied at :data:`NON_NAME_BYTE`; any non-zero value changes
 #: the byte, and a named constant keeps the intent visible.
 NON_NAME_XOR = 0x5A
+
+#: The legacy store's schema version. This fixture is a v1 file.
+LEGACY_SCHEMA_VERSION = 1
+
+#: The legacy v1 table and its indexes, exactly as the old ``sq.syxdb``
+#: ``_SCHEMA`` wrote them. The fixture test pins the resulting column set
+#: and index names against the committed file.
+_LEGACY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS records (
+    id           INTEGER PRIMARY KEY,
+    kind         TEXT    NOT NULL DEFAULT 'sound',
+    record       BLOB    NOT NULL,
+    name         TEXT    NOT NULL DEFAULT '',
+    name_key     TEXT    NOT NULL DEFAULT '',   -- lower(name)
+    sound_digest TEXT    NOT NULL DEFAULT '',
+    full_digest  TEXT    NOT NULL DEFAULT '',
+    source_kind  TEXT    NOT NULL DEFAULT '',   -- syx | mid | bin | sqs | lib | device
+    source_path  TEXT    NOT NULL DEFAULT '',
+    source_slot  INTEGER,                       -- slot in the source
+    source_label TEXT    NOT NULL DEFAULT '',   -- group label / 'device'
+    imported_at  REAL    NOT NULL DEFAULT 0,
+    favourite    INTEGER NOT NULL DEFAULT 0,
+    rating       INTEGER NOT NULL DEFAULT 0,    -- 0..5
+    tags         TEXT    NOT NULL DEFAULT '',
+    note         TEXT    NOT NULL DEFAULT '',
+    active       INTEGER NOT NULL DEFAULT 1,
+    tier         TEXT    NOT NULL DEFAULT ''    -- reserved; v1 always ''
+);
+CREATE INDEX IF NOT EXISTS records_kind_sound ON records (kind, sound_digest);
+CREATE INDEX IF NOT EXISTS records_name_key   ON records (kind, name_key);
+CREATE INDEX IF NOT EXISTS records_rating     ON records (rating DESC);
+CREATE INDEX IF NOT EXISTS records_active     ON records (active);
+"""
 
 
 @dataclass(frozen=True)
@@ -196,38 +222,60 @@ def _remove_existing(path: Path) -> None:
         candidate.unlink(missing_ok=True)
 
 
-def build(path: Path) -> None:
-    """Build the library at ``path`` through the legacy insert path.
+def _label_for(row: Row, record: bytes) -> str:
+    """The stored name, exactly as the legacy insert derived it."""
+    if row.explicit_name is None:
+        return m.sound_name(record).rstrip()
+    return row.explicit_name.strip()
 
-    The clock is patched for the whole run so every ``imported_at`` is
-    :data:`IMPORTED_AT`, and the store is closed normally so SQLite
-    checkpoints its WAL. A sidecar left behind is an error, not a file to
-    commit: the fixture has to be one ``.db``.
+
+def build(path: Path) -> None:
+    """Build the legacy v1 file at ``path`` by writing its shape directly.
+
+    The clock is fixed through :data:`IMPORTED_AT` for every row, and the
+    store is closed normally so SQLite checkpoints its WAL. A sidecar left
+    behind is an error, not a file to commit: the fixture has to be one
+    ``.db``.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
     _remove_existing(path)
-    library = syxdb.SyxLibrary(str(path))
+    connection = sqlite3.connect(str(path))
     try:
-        with patch("sq.syxdb.time.time", return_value=IMPORTED_AT):
-            for row in ROWS:
-                record_id = library.insert_sound(
-                    sound_record(row),
-                    source_kind=row.source_kind,
-                    source_path=row.source_path,
-                    source_slot=row.source_slot,
-                    source_label=row.source_label,
-                    name=row.explicit_name,
-                    favourite=row.favourite,
-                    rating=row.rating,
-                    tags=row.tags,
-                    note=row.note,
-                )
-                # The legacy insert has no active parameter; hiding is a
-                # separate annotation write, exactly as the browser does it.
-                if not row.active:
-                    library.set_active(record_id, False)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.executescript(_LEGACY_SCHEMA)
+        for row in ROWS:
+            record = sound_record(row)
+            label = _label_for(row, record)
+            connection.execute(
+                "INSERT INTO records "
+                "(kind, record, name, name_key, sound_digest, full_digest, "
+                " source_kind, source_path, source_slot, source_label, "
+                " imported_at, favourite, rating, tags, note, active, tier) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "sound",
+                    record,
+                    label,
+                    label.lower(),
+                    syxdb.sound_digest(record),
+                    syxdb.full_digest(record),
+                    row.source_kind,
+                    row.source_path,
+                    row.source_slot,
+                    row.source_label,
+                    IMPORTED_AT,
+                    1 if row.favourite else 0,
+                    row.rating,
+                    row.tags,
+                    row.note,
+                    1 if row.active else 0,
+                    "",
+                ),
+            )
+        connection.execute(f"PRAGMA user_version = {LEGACY_SCHEMA_VERSION}")
+        connection.commit()
     finally:
-        library.close()
+        connection.close()
     leftovers = [sidecar for sidecar in _sidecars(path) if sidecar.exists()]
     if leftovers:
         raise SystemExit(
