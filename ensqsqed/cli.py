@@ -400,7 +400,8 @@ def _cmd_db_dedupe(_device, args) -> None:
             return
         # Report every group first, in both modes.
         for group in groups:
-            rows = [group.best] + [row for row, _ in group.others]
+            pairs = group.with_tiers(library.codec)
+            rows = [group.best] + [row for row, _ in pairs[1:]]
             names = library.display_names(rows)
             best_name = names[group.best.id]
             stars = rating_cell(group.best.rating)
@@ -408,7 +409,7 @@ def _cmd_db_dedupe(_device, args) -> None:
             print(f"group: sound digest {group.digest[:12]}")
             best_line = f"  best  {group.best.id}  {best_name}  {stars}  {fav}"
             print(best_line.rstrip())
-            for row, tier in group.others:
+            for row, tier in pairs[1:]:
                 text = f"{tier} (100% duplicate)"
                 if tier == "full" and row.name != group.best.name:
                     text += "; names differ"
@@ -422,7 +423,7 @@ def _cmd_db_dedupe(_device, args) -> None:
         resolved = 0
         for group in groups:
             resolved += 1
-            for row, _tier in group.others:
+            for row, _tier in group.with_tiers(library.codec)[1:]:
                 library.discard(row.id, merge_into=group.best.id)
                 discarded += 1
                 print(f"discarded row {row.id}, merged into row {group.best.id}")

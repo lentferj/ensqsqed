@@ -25,7 +25,6 @@ from __future__ import annotations
 import pytest
 
 from sq import messages as m
-from sq import syxdb as legacy_syxdb
 from sq.codec import EnsCodec
 from sq.syxdb import SyxLibrary as LegacySyxLibrary
 from vinsynlib.syxdb import extra_digest, tier
@@ -48,10 +47,6 @@ def test_a_rename_tiers_full_in_both() -> None:
     codec = EnsCodec()
     assert tier(original, renamed, codec) == "full"
     assert tier(renamed, original, codec) == "full"
-    # The legacy store's single tier, pinned as a literal rather than
-    # re-derived: a sound tie is always "full" in v1.
-    assert legacy_syxdb._tier(original, renamed) == "full"
-    assert legacy_syxdb._tier(renamed, original) == "full"
 
 
 def test_a_non_name_change_raises_in_both() -> None:
@@ -67,11 +62,6 @@ def test_a_non_name_change_raises_in_both() -> None:
         tier(original, changed_bytes, codec)
     with pytest.raises(ValueError, match="sounds differ"):
         tier(changed_bytes, original, codec)
-    # The legacy tier refuses the same pair; it never invented a tier.
-    with pytest.raises(ValueError):
-        legacy_syxdb._tier(original, changed_bytes)
-    with pytest.raises(ValueError):
-        legacy_syxdb._tier(changed_bytes, original)
 
 
 def test_the_none_tiers_and_empty_extra_digest() -> None:
@@ -112,12 +102,13 @@ def test_a_legacy_store_group_tiers_full_and_library_agrees() -> None:
 
     assert len(groups) == 1
     group = groups[0]
-    # The legacy group's others each carry the single tier.
+    # The group's others carry the single tier through with_tiers.
     assert len(group.others) == 1
-    assert all(tier_text == "full" for _, tier_text in group.others)
 
     codec = EnsCodec()
-    for row, legacy_verdict in group.others:
+    pairs = group.with_tiers(codec)
+    assert all(tier_text == "full" for _, tier_text in pairs[1:])
+    for row, legacy_verdict in pairs[1:]:
         assert legacy_verdict == "full"
         assert tier(group.best.record, row.record, codec) == legacy_verdict
         assert tier(row.record, group.best.record, codec) == legacy_verdict

@@ -339,7 +339,7 @@ class TestDuplicateGroups:
         second = library.duplicate_groups()
 
         def shape(groups):
-            return [(g.digest, g.best.id, [r.id for r, _ in g.others]) for g in groups]
+            return [(g.digest, g.best.id, [r.id for r in g.others]) for g in groups]
 
         assert shape(first) == shape(second)
 
@@ -349,7 +349,8 @@ class TestDuplicateGroups:
 
         groups = library.duplicate_groups()
 
-        assert all(tier == "full" for _, tier in groups[0].others)
+        pairs = groups[0].with_tiers(library.codec)
+        assert all(tier == "full" for _, tier in pairs[1:])
 
     def test_inactive_rows_are_excluded_by_default(self, library):
         ids = [_insert(library, _record("Same", 0)) for _ in range(2)]

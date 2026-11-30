@@ -1090,7 +1090,8 @@ class LibraryScreen(ModalScreen[None]):
             return
         group = groups[self._dedupe_index]
         best = group.best
-        others = group.others
+        pairs = group.with_tiers(self.library.codec)
+        others = pairs[1:]
         lines = [f"best row {best.id} ({_literal(best.name)})"]
         for row, tier in others:
             tier_text = f"{tier} (100% duplicate)"

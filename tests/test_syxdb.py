@@ -38,6 +38,7 @@ PLANNED_COLUMNS = [
     "name",
     "name_key",
     "sound_digest",
+    "extra_digest",
     "full_digest",
     "source_kind",
     "source_path",
@@ -49,11 +50,11 @@ PLANNED_COLUMNS = [
     "tags",
     "note",
     "active",
-    "tier",
 ]
 
 PLANNED_INDEXES = {
     "records_kind_sound",
+    "records_kind_extra",
     "records_name_key",
     "records_rating",
     "records_active",
@@ -198,7 +199,6 @@ class TestInsertAndGet:
         assert stored.tags == ""
         assert stored.note == ""
         assert stored.active is True
-        assert stored.tier == ""
 
     def test_a_missing_id_reads_as_none(self, library):
         assert library.get(9999) is None
