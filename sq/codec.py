@@ -83,8 +83,18 @@ class EnsCodec(RecordCodec):
     def sound_mask(self, kind: str) -> Mask:
         """Bits two records may differ in and still be the same sound.
 
-        Not answered yet: the mask is the next step's work, and a codec that
-        cannot name its bits must say so rather than clear nothing and let a
-        rename look like a new sound.
+        The whole name field is the only region a rename touches, so it is
+        the only region the mask clears: a record renamed on the unit then
+        fingerprints as the sound it already was, while every other byte
+        still counts and a real edit is still a new sound. The run is built
+        from :mod:`sq.messages`' ``NAME_OFFSET`` and ``NAME_BYTES``, never
+        from the specification's printed offsets, so the mask moves with
+        the layout constant that decodes and encodes the name. An
+        undeclared kind is refused exactly as :meth:`name` refuses it.
         """
-        raise NotImplementedError("the mask lands in the next step")
+        if kind not in self.kinds:
+            raise ValueError(
+                f"unknown record kind {kind!r}; "
+                f"known kinds: {', '.join(sorted(self.kinds))}"
+            )
+        return Mask((m.NAME_OFFSET * 8, m.NAME_BYTES * 8))
