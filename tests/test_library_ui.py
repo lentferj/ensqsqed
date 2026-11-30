@@ -35,7 +35,7 @@ def _make_library(tmp_path, names):
     path = str(tmp_path / "library.db")
     store = syxdb.SyxLibrary(path)
     for index, name in enumerate(names):
-        store.insert_sound(
+        store.insert_record(
             _record(name, index),
             source_kind="syx",
             source_path="invented.syx",
@@ -233,7 +233,7 @@ async def test_library_path_coercion(device, tmp_path):
 async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
     """A bracket-carrying source kind is escaped where the detail is built."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Bracket Sound", 0),
         source_kind="[b] kind",
         source_path="invented.syx",
@@ -255,7 +255,7 @@ async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
 async def test_a_backslash_before_a_bracket_is_still_literal(device, tmp_path):
     """A backslash that would form a markup escape is doubled too."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Slash Sound", 0),
         source_kind="a\\[b\\",
         source_path="invented.syx",

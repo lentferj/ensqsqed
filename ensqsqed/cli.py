@@ -33,6 +33,7 @@ from sq import messages as m
 from sq import preset_labels
 from sq import presets as p
 from sq import sqs
+from sq import syxdb
 from sq import bridge as b
 from vinsynlib.cli import (
     add_common_arguments,
@@ -226,7 +227,11 @@ def _db_import_source(library, args, source, policy, group=None) -> None:
     skipped = 0
     warned = 0
     for sound in source.sounds:
-        matches = [] if policy == "bypass" else library.find_matches(sound.raw)
+        matches = (
+            []
+            if policy == "bypass"
+            else library.find_matches(sound.raw, kind=syxdb.SOUND)
+        )
         skipped_hit = None
         if policy == "discard":
             for match in matches:
@@ -249,8 +254,9 @@ def _db_import_source(library, args, source, policy, group=None) -> None:
             print(f"  slot {sound.index:03d}  {sound.name}  -> would insert")
             inserted += 1
             continue
-        row_id = library.insert_sound(
+        row_id = library.insert_record(
             sound.raw,
+            kind=syxdb.SOUND,
             source_kind=source_kind,
             source_path=source.path,
             source_slot=sound.index,
@@ -310,7 +316,7 @@ def _cmd_db_list(_device, args) -> None:
     with _library_store(args) as library:
         rows = library.list_records(
             search=args.search,
-            favourites_only=bool(args.favs),
+            favourites=True if args.favs else None,
             rating_equal=exactly,
             rating_at_least=at_least,
             order=args.order,
@@ -527,7 +533,11 @@ def _cmd_db_capture(device, args) -> int:
                 _progress(done)
                 continue
             name = m.sound_name(record).rstrip()
-            matches = [] if policy == "bypass" else library.find_matches(record)
+            matches = (
+                []
+                if policy == "bypass"
+                else library.find_matches(record, kind=syxdb.SOUND)
+            )
             hit = _db_skip(matches, policy)
             if hit is not None:
                 skipped += 1
@@ -543,8 +553,9 @@ def _cmd_db_capture(device, args) -> int:
                     _db_warning(slot, name, match)
                     warned += 1
             entry = annotations.get(slot)
-            row_id = library.insert_sound(
+            row_id = library.insert_record(
                 record,
+                kind=syxdb.SOUND,
                 source_kind="device",
                 source_path="",
                 source_slot=slot,
@@ -614,7 +625,7 @@ def _cmd_db_send(device, args) -> int:
     with _library_store(args, create=not dry_run) as library:
         rows = library.list_records(
             search=getattr(args, "search", None),
-            favourites_only=bool(getattr(args, "favs", False)),
+            favourites=True if getattr(args, "favs", False) else None,
             rating_equal=exactly,
             rating_at_least=at_least,
             order="id",

@@ -40,7 +40,7 @@ def _insert(
     name: str | None = None,
 ) -> int:
     """Insert one record with the provenance every caller must supply."""
-    return library.insert_sound(
+    return library.insert_record(
         record,
         source_kind="syx",
         source_path="fixtures/night.syx",
@@ -71,7 +71,7 @@ class TestFindMatches:
     def test_a_hit_carries_the_full_tier(self, library):
         row_id = _insert(library, _record("Night Pad"))
 
-        matches = library.find_matches(_record("Night Pad"))
+        matches = library.find_matches(_record("Night Pad"), kind="sound")
 
         assert len(matches) == 1
         assert matches[0].row.id == row_id
@@ -80,7 +80,7 @@ class TestFindMatches:
     def test_names_differ_is_false_when_names_agree(self, library):
         _insert(library, _record("Night Pad"))
 
-        matches = library.find_matches(_record("Night Pad"))
+        matches = library.find_matches(_record("Night Pad"), kind="sound")
 
         assert matches[0].names_differ is False
 
@@ -89,7 +89,7 @@ class TestFindMatches:
         # but the tier stays "full" in v1 and names_differ flags the rename.
         _insert(library, _record("Night Pad"))
 
-        matches = library.find_matches(_record("Other Name"))
+        matches = library.find_matches(_record("Other Name"), kind="sound")
 
         assert len(matches) == 1
         assert matches[0].tier == "full"
@@ -99,7 +99,7 @@ class TestFindMatches:
         row_id = _insert(library, _record("Night Pad"))
         library.set_active(row_id, False)
 
-        matches = library.find_matches(_record("Night Pad"))
+        matches = library.find_matches(_record("Night Pad"), kind="sound")
 
         assert matches == []
 
@@ -109,19 +109,19 @@ class TestFindMatches:
         different[0] ^= 0xFF
         m.encode_name(different, "Night Pad")
 
-        matches = library.find_matches(bytes(different))
+        matches = library.find_matches(bytes(different), kind="sound")
 
         assert matches == []
 
     def test_an_empty_library_returns_no_matches(self, library):
-        assert library.find_matches(_record("Night Pad")) == []
+        assert library.find_matches(_record("Night Pad"), kind="sound") == []
 
     def test_derived_name_is_what_gets_compared(self, library):
         # A row stored under an explicit name still compares against the
         # incoming record's derived name, not the stored digest's name.
         _insert(library, _record("Night Pad"), name="Renamed On Import")
 
-        matches = library.find_matches(_record("Night Pad"))
+        matches = library.find_matches(_record("Night Pad"), kind="sound")
 
         assert len(matches) == 1
         assert matches[0].names_differ is True

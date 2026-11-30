@@ -145,7 +145,7 @@ def _rows(db):
 def _seed(db, n=SOUNDS):
     with SyxLibrary(db) as library:
         for slot in range(n):
-            library.insert_sound(
+            library.insert_record(
                 _record(slot),
                 source_kind="test",
                 source_path="",

@@ -77,7 +77,7 @@ def _insert(
     name: str | None = None,
 ) -> int:
     """Insert one record with the provenance every caller must supply."""
-    return library.insert_sound(
+    return library.insert_record(
         record,
         source_kind="syx",
         source_path="fixtures/night.syx",
@@ -242,7 +242,7 @@ class TestInsertAndGet:
         assert stored.name_key == "  chime wash"
 
     def test_annotations_can_be_stored_with_a_new_row(self, library):
-        row_id = library.insert_sound(
+        row_id = library.insert_record(
             _record("Chime Wash"),
             source_kind="device",
             source_path="",
@@ -274,7 +274,7 @@ class TestInsertAndGet:
     @pytest.mark.parametrize("stars", [-1, 6])
     def test_an_initial_rating_outside_zero_to_five_is_refused(self, library, stars):
         with pytest.raises(ValueError, match="outside 0-5"):
-            library.insert_sound(
+            library.insert_record(
                 _record("Chime Wash"),
                 source_kind="syx",
                 source_path="fixtures/night.syx",
@@ -367,10 +367,10 @@ class TestListing:
             library.list_records(search="(")
 
     def test_the_filters_combine(self, library, filled):
-        favourites = library.list_records(favourites_only=True)
+        favourites = library.list_records(favourites=True)
         at_least = library.list_records(rating_at_least=3)
         exactly = library.list_records(rating_equal=3)
-        both = library.list_records(favourites_only=True, rating_at_least=4)
+        both = library.list_records(favourites=True, rating_at_least=4)
         narrowed = library.list_records(search="Pad", rating_equal=3)
 
         assert [row.id for row in favourites] == [filled["night"]]
@@ -582,7 +582,7 @@ class TestFindMatches:
     def test_find_matches_returns_full_tier(self, library):
         record = _record("Night Pad")
         row_id = _insert(library, record)
-        matches = library.find_matches(record)
+        matches = library.find_matches(record, kind="sound")
         assert len(matches) == 1
         assert matches[0].row.id == row_id
         assert matches[0].tier == "full"
@@ -590,7 +590,7 @@ class TestFindMatches:
 
     def test_find_matches_names_differ(self, library):
         _insert(library, _record("Night Pad"))
-        matches = library.find_matches(_record("Other Name"))
+        matches = library.find_matches(_record("Other Name"), kind="sound")
         # Both records share the same sound digest because the name is masked.
         assert len(matches) == 1
         assert matches[0].names_differ is True
@@ -600,7 +600,7 @@ class TestFindMatches:
         # incoming record with the unit's leading spaces is not "different".
         record = _record("  Night Pad")
         row_id = _insert(library, record)
-        matches = library.find_matches(record)
+        matches = library.find_matches(record, kind="sound")
         assert len(matches) == 1
         assert matches[0].row.id == row_id
         assert matches[0].names_differ is False

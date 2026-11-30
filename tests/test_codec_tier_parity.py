@@ -77,21 +77,21 @@ def test_the_none_tiers_and_empty_extra_digest() -> None:
 def test_a_legacy_store_group_tiers_full_and_library_agrees() -> None:
     """Three rows, one group: legacy tiers ``"full"``, library agrees."""
     with LegacySyxLibrary(":memory:") as store:
-        store.insert_sound(
+        store.insert_record(
             _record("Name One", 0),
             source_kind="syx",
             source_path="fixtures/night.syx",
             source_slot=1,
             source_label="bank 1",
         )
-        store.insert_sound(
+        store.insert_record(
             _record("Other Name", 0),
             source_kind="syx",
             source_path="fixtures/night.syx",
             source_slot=2,
             source_label="bank 1",
         )
-        store.insert_sound(
+        store.insert_record(
             _record("Different", 1),
             source_kind="syx",
             source_path="fixtures/night.syx",

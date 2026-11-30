@@ -46,7 +46,7 @@ from ensqsqed.gate import EditGate
 from sq import banks as sq_banks
 from sq import importer as sq_importer
 from sq import messages as sq_messages
-from sq.syxdb import SyxLibrary, SyxRecord
+from sq.syxdb import SOUND, SyxLibrary, SyxRecord
 from vinsynlib.favorites import rating_cell
 from vinsynlib.ui.confirm import ConfirmScreen as _BaseConfirmScreen
 from vinsynlib.ui.modals import RatingFilter, RatingFilterScreen
@@ -335,7 +335,7 @@ class LibraryScreen(ModalScreen[None]):
     # --- data -------------------------------------------------------------
 
     def _visible_rows(self) -> list[SyxRecord]:
-        favourites_only = self._view_index == 1
+        favourites = True if self._view_index == 1 else None
         rating_equal = None
         rating_at_least = None
         if self._rating_filter is not None and self._rating_filter.stars > 0:
@@ -345,7 +345,7 @@ class LibraryScreen(ModalScreen[None]):
                 rating_equal = self._rating_filter.stars
         return self._library.list_records(
             search=self._search,
-            favourites_only=favourites_only,
+            favourites=favourites,
             rating_equal=rating_equal,
             rating_at_least=rating_at_least,
             order=self._sort_order,
@@ -919,8 +919,9 @@ class LibraryScreen(ModalScreen[None]):
 
     def _insert_one(self, sound: Any) -> int:
         annotation = getattr(sound, "annotation", None)
-        row_id = self._library.insert_sound(
+        row_id = self._library.insert_record(
             sound.raw,
+            kind=SOUND,
             source_kind=self._source_kind(),
             source_path=self._source_path(),
             source_slot=sound.index,
@@ -944,7 +945,9 @@ class LibraryScreen(ModalScreen[None]):
                 if not self._token_ok(token):
                     return
                 matches = (
-                    [] if policy == "bypass" else self._library.find_matches(sound.raw)
+                    []
+                    if policy == "bypass"
+                    else self._library.find_matches(sound.raw, kind=SOUND)
                 )
                 full_hit = None
                 if policy == "discard":
@@ -969,7 +972,7 @@ class LibraryScreen(ModalScreen[None]):
             self._finish_import(token)
             return
         sound = source.sounds[self._import_index]
-        matches = self._library.find_matches(sound.raw)
+        matches = self._library.find_matches(sound.raw, kind=SOUND)
         if not matches:
             self._insert_one(sound)
             self._import_index += 1

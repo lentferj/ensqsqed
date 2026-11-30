@@ -82,7 +82,7 @@ def test_the_legacy_store_stores_the_same_name() -> None:
     """
     record = _named("  Centred Bell")
     with SyxLibrary(":memory:") as store:
-        record_id = store.insert_sound(
+        record_id = store.insert_record(
             record,
             source_kind="syx",
             source_path="invented.syx",

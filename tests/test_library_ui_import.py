@@ -49,7 +49,7 @@ def _make_library(tmp_path, names):
     path = str(tmp_path / "library.db")
     store = syxdb.SyxLibrary(path)
     for index, name in enumerate(names):
-        store.insert_sound(
+        store.insert_record(
             _record(name, index),
             source_kind="syx",
             source_path="seed.syx",
@@ -188,7 +188,7 @@ async def test_manual_mode_skip(device, tmp_path):
 
 async def test_stop_keep_leaves_inserted_rows(device, tmp_path):
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Dup Sound", 1),
         source_kind="syx",
         source_path="seed.syx",
@@ -223,7 +223,7 @@ async def test_stop_keep_leaves_inserted_rows(device, tmp_path):
 
 async def test_stop_revert_removes_own_rows(device, tmp_path):
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Dup Sound", 1),
         source_kind="syx",
         source_path="seed.syx",
@@ -256,7 +256,7 @@ async def test_stop_revert_removes_own_rows(device, tmp_path):
 
 async def test_stop_cancel_resumes(device, tmp_path):
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Dup Sound", 1),
         source_kind="syx",
         source_path="seed.syx",
@@ -314,7 +314,7 @@ async def test_file_derived_metadata_stored(device, tmp_path):
 
 async def test_esc_refused_while_chain_live(device, tmp_path):
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Dup Sound", 1),
         source_kind="syx",
         source_path="seed.syx",

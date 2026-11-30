@@ -277,7 +277,7 @@ async def test_no_injected_favourites_opens_no_store(device, library, monkeypatc
 
 async def test_auto_discard_skips_a_full_duplicate(device, library):
     """A captured sound already in the library is skipped under discard."""
-    library.insert_sound(
+    library.insert_record(
         _record(3),
         source_kind="seed",
         source_path="",
@@ -300,7 +300,7 @@ async def test_auto_discard_skips_a_full_duplicate(device, library):
 @pytest.mark.parametrize("answer, inserted", [("y", SOUNDS), ("n", SOUNDS - 1)])
 async def test_manual_policy_asks_per_hit(device, library, answer, inserted):
     """The per-hit popup T9 built is reused for device hits, both ways."""
-    library.insert_sound(
+    library.insert_record(
         _record(3),
         source_kind="seed",
         source_path="",
@@ -412,7 +412,7 @@ def test_the_capture_worker_only_does_device_io():
     forbidden = {
         "_library",
         "_favorites",
-        "insert_sound",
+        "insert_record",
         "find_matches",
         "discard",
         "_chain_live",

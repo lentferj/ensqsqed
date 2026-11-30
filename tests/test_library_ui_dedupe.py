@@ -59,7 +59,7 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
     """The best row survives and absorbs the duplicates' annotations."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     # Doomed row inserted first (earlier imported_at), carries annotations.
-    doomed_id = store.insert_sound(
+    doomed_id = store.insert_record(
         _record("Other Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
@@ -71,7 +71,7 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
         note="from doomed",
     )
     # Best row: higher rating, empty tags/note, inserted later.
-    best_id = store.insert_sound(
+    best_id = store.insert_record(
         _record("Best Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
@@ -83,7 +83,7 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
         note="",
     )
     # A distinct record that must stay untouched.
-    distinct_id = store.insert_sound(
+    distinct_id = store.insert_record(
         _record("Distinct Sound", 1),
         source_kind="syx",
         source_path="seed.syx",
@@ -126,7 +126,7 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
 async def test_dedupe_skip_leaves_group_untouched(device, tmp_path):
     """Pressing ``n`` on a group leaves every row in place."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("A Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
@@ -134,7 +134,7 @@ async def test_dedupe_skip_leaves_group_untouched(device, tmp_path):
         source_label="seed",
         rating=1,
     )
-    store.insert_sound(
+    store.insert_record(
         _record("B Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
@@ -161,14 +161,14 @@ async def test_dedupe_skip_leaves_group_untouched(device, tmp_path):
 async def test_close_refused_while_dedupe_live(device, tmp_path):
     """The modal refuses to close mid-chain."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("A Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
         source_slot=0,
         source_label="seed",
     )
-    store.insert_sound(
+    store.insert_record(
         _record("B Sound", 0),
         source_kind="syx",
         source_path="seed.syx",
@@ -195,7 +195,7 @@ async def test_close_refused_while_dedupe_live(device, tmp_path):
 
 async def test_no_duplicates_reports_cleanly(device, tmp_path):
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
-    store.insert_sound(
+    store.insert_record(
         _record("Solo Sound", 0),
         source_kind="syx",
         source_path="seed.syx",

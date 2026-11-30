@@ -41,7 +41,7 @@ def _make_library(tmp_path, names):
     path = str(tmp_path / "library.db")
     store = syxdb.SyxLibrary(path)
     for index, name in enumerate(names):
-        store.insert_sound(
+        store.insert_record(
             _record(name, index),
             source_kind="syx",
             source_path="invented.syx",

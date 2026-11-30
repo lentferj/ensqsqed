@@ -19,7 +19,7 @@ favourites database, the single ``sound`` kind, and the names the call sites
 and tests still use. This module is the binding between the two -- the
 application name and its paths, the pinned bit ranges the fingerprint tests
 walk, the ``None``-on-miss reading of :meth:`SyxLibrary.get`, and the
-legacy ``insert_sound`` / ``find_matches`` entry points. A legacy v1 file
+``insert_record`` / ``find_matches`` entry points. A legacy v1 file
 migrates in place on first open, through the library's own open path --
 nothing here migrates anything, and no legacy SQL remains.
 
@@ -113,7 +113,7 @@ class SyxLibrary:
     the two facts the shared class cannot know supplied here: the default
     path beside this application's favourites, and the codec that answers
     its record questions. Reads default to the one kind this store holds, a
-    missing id reads as ``None``, and :meth:`insert_sound` / :meth:`find_matches`
+    missing id reads as ``None``, and :meth:`insert_record` / :meth:`find_matches`
     carry the ``sound`` kind so callers that never name a kind still scope
     to sound rows.
     """
@@ -148,11 +148,7 @@ class SyxLibrary:
 
     # --- writing ----------------------------------------------------------
 
-    def insert_sound(self, record, **kw):
-        """Store one sound record and return its new row id."""
-        return self._store.insert_record(record, kind=SOUND, **kw)
-
-    def insert_record(self, record, *, kind, **kw):
+    def insert_record(self, record, *, kind=SOUND, **kw):
         """Store one record of ``kind`` and return its new row id."""
         return self._store.insert_record(record, kind=kind, **kw)
 
@@ -169,24 +165,21 @@ class SyxLibrary:
         except KeyError:
             return None
 
-    def find_matches(self, record):
+    def find_matches(self, record, *, kind=SOUND):
         """Active rows that are the same sound as ``record``."""
-        return self._store.find_matches(record, kind=SOUND)
+        return self._store.find_matches(record, kind=kind)
 
     def list_records(
         self,
         *,
         kind: str = SOUND,
         search: str | None = None,
-        favourites_only: bool = False,
         favourites: bool | None = None,
         rating_equal: int | None = None,
         rating_at_least: int | None = None,
         order: str = "id",
         inactive: bool = False,
     ):
-        if favourites is None:
-            favourites = True if favourites_only else None
         return self._store.list_records(
             kind=kind,
             search=search,

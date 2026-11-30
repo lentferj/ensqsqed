@@ -59,28 +59,28 @@ def config_path(tmp_path):
 def test_report_lists_groups_and_deletes_nothing(config_path, tmp_path, capsys):
     db = str(tmp_path / "library.db")
     with SyxLibrary(db) as library:
-        library.insert_sound(
+        library.insert_record(
             _rec("Alpha Pad"),
             source_kind="syx",
             source_path="f.syx",
             source_slot=0,
             source_label="f.syx",
         )
-        library.insert_sound(
+        library.insert_record(
             _rec("Beta Pad"),
             source_kind="syx",
             source_path="f.syx",
             source_slot=1,
             source_label="f.syx",
         )
-        library.insert_sound(
+        library.insert_record(
             _rec("Gamma Pad", mutate=5),
             source_kind="syx",
             source_path="g.syx",
             source_slot=0,
             source_label="g.syx",
         )
-        library.insert_sound(
+        library.insert_record(
             _rec("Delta Pad", mutate=5),
             source_kind="syx",
             source_path="g.syx",
@@ -108,7 +108,7 @@ def test_report_is_the_default_for_a_bare_invocation(config_path, tmp_path, caps
     db = str(tmp_path / "library.db")
     with SyxLibrary(db) as library:
         for _ in range(2):
-            library.insert_sound(
+            library.insert_record(
                 _rec("Same Pad"),
                 source_kind="syx",
                 source_path="f.syx",
@@ -128,14 +128,14 @@ def test_discard_keeps_the_best_row_and_merges_annotations(
     times = iter([100.0, 200.0])
     monkeypatch.setattr(syxdb.time, "time", lambda: next(times))
     with SyxLibrary(db) as library:
-        doomed = library.insert_sound(
+        doomed = library.insert_record(
             _rec("Doomed"),
             source_kind="syx",
             source_path="f.syx",
             source_slot=0,
             source_label="f.syx",
         )
-        survivor = library.insert_sound(
+        survivor = library.insert_record(
             _rec("Survivor"),
             source_kind="syx",
             source_path="f.syx",
@@ -169,7 +169,7 @@ def test_discard_counts_add_up_across_groups(config_path, tmp_path, capsys):
     db = str(tmp_path / "library.db")
     with SyxLibrary(db) as library:
         for _ in range(3):
-            library.insert_sound(
+            library.insert_record(
                 _rec("Same A"),
                 source_kind="syx",
                 source_path="a.syx",
@@ -177,7 +177,7 @@ def test_discard_counts_add_up_across_groups(config_path, tmp_path, capsys):
                 source_label="a.syx",
             )
         for _ in range(2):
-            library.insert_sound(
+            library.insert_record(
                 _rec("Same B", mutate=7),
                 source_kind="syx",
                 source_path="b.syx",
