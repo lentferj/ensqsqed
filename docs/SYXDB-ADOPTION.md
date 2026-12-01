@@ -58,5 +58,3 @@ backup taken first; `db-capture` inserted all 80 INT sounds; a permanent
 returned verified with audition fired (204/204 bytes, no rewrite on
 edit-buffer load); restore verified byte-identical. No open item from the
 protocol.
-```<|end|><|start|><|start|>assistant to=edit<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="path">
-/home/lentferj/git-repos/ensqsqed/docs/SYXDB_PLAN.md
