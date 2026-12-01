@@ -7,6 +7,8 @@
 `docs/SYXDB_PROMPT.md` is the orchestration prompt that executes it.
 **Branch:** `sysex-db`, created from `master`.
 
+As adopted: the store, browser and container reader are vinsynlib's; see docs/SYXDB-ADOPTION.md.
+
 ## Why
 
 ensqsqed imports sounds from `.syx`/`.mid`/`.bin` (`sq.dumps`), `.sqs`
