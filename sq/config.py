@@ -39,6 +39,7 @@ to be able to tell which one is unhappy.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -150,10 +151,8 @@ def _replace_top_level_array(text: str, key: str, parsed: str) -> Optional[str]:
     The search stops at the first table header: a nested ``categories``
     is not the top-level setting the caller loaded.
     """
-    import re
-
-    header = re.search(r"(?m)^[ \t]*\[", text)
-    top = text[: header.start()] if header is not None else text
+    header = _first_table_header(text)
+    top = text[:header] if header is not None else text
     pattern = re.compile(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=[ \t]*")
     matches = list(pattern.finditer(top))
     if len(matches) != 1:
@@ -188,6 +187,54 @@ def _string_end(text: str, start: int) -> Optional[int]:
             continue
         if text.startswith(quote, i):
             return i + len(quote)
+        i += 1
+    return None
+
+
+def _first_table_header(text: str) -> Optional[int]:
+    """The offset of the file's first table header, or ``None``.
+
+    A header is a ``[`` (or ``[[``) as the first thing on its line, read
+    outside strings, comments and open arrays -- so a bracket that opens
+    a nested array on its own line inside a multi-line value, or one
+    inside a quoted category, is not mistaken for a section. Stopping the
+    top-level region at a *real* header is what keeps a nested
+    ``categories`` out of the migration's reach; stopping at a bracket
+    that is merely array content would hide a top-level assignment that
+    comes after a multi-line value.
+    """
+    depth = 0
+    at_line_start = True
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            end = _string_end(text, i)
+            if end is None:
+                return None
+            i = end
+            at_line_start = False
+            continue
+        if ch == "#":
+            newline = text.find("\n", i)
+            i = n if newline < 0 else newline + 1
+            at_line_start = True
+            continue
+        if ch == "\n":
+            at_line_start = True
+            i += 1
+            continue
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "[":
+            if at_line_start and depth == 0:
+                return i
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+        at_line_start = False
         i += 1
     return None
 

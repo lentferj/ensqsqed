@@ -408,3 +408,46 @@ def test_legacy_categories_migration_scans_strings_not_brackets(tmp_path):
     loaded = cfg.load_ui_state(str(cfg_path))
     assert loaded["categories"] == ["Bass [A]", "Lead] x", "O'Neil"]
     assert "channel = 2" in cfg_path.read_text(encoding="utf-8")
+
+
+def test_legacy_categories_migration_survives_a_multiline_array(tmp_path):
+    # A multi-line value whose continuation line opens a nested array is
+    # array content, not a table header: the categories assignment after
+    # it must still be found and replaced, with the value untouched.
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'other = [\n  ["nested", "deep"],\n]\ncategories = ["Bass", "Lead"]\n',
+        encoding="utf-8",
+    )
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Bass", "Lead"]
+
+    text = cfg_path.read_text(encoding="utf-8")
+    assert 'other = [\n  ["nested", "deep"],\n]' in text
+    assert '["nested", "deep"]' in text
+
+    import json
+    import tomllib
+
+    data = tomllib.loads(text)
+    assert json.loads(data["categories"]) == ["Bass", "Lead"]
+
+
+def test_legacy_categories_migration_stops_at_a_real_table(tmp_path):
+    # A genuine section header still ends the top-level region: a nested
+    # categories under it is not the setting the migration rewrites, and
+    # the top-level one above it is found rather than shadowed.
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'categories = ["Top"]\n\n[section]\ncategories = ["Nested"]\n',
+        encoding="utf-8",
+    )
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Top"]
+
+    import json
+    import tomllib
+
+    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert json.loads(data["categories"]) == ["Top"]
+    assert data["section"]["categories"] == ["Nested"]
