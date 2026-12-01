@@ -165,7 +165,7 @@ class SyxLibrary:
         except KeyError:
             return None
 
-    def find_matches(self, record, *, kind=SOUND):
+    def find_matches(self, record, kind=SOUND):
         """Active rows that are the same sound as ``record``."""
         return self._store.find_matches(record, kind=kind)
 

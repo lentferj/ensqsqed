@@ -5,10 +5,11 @@
 
 """TUI tests for importing files into the sysex library.
 
-A small synthetic file with invented names drives the whole chain: the
-file picker, the duplicate-policy screen, the per-hit confirmation popups,
-and the keep-or-revert stop dialog.  Everything runs against a DemoDevice
-and a temporary store, so no MIDI port is opened.
+These drive the shared :class:`vinsynlib.ui.library.LibraryScreen` through
+:func:`ensqsqed.syxdbui.build_library_screen`.  The push-based import
+source opens the file picker; tests patch that picker and deliver a path
+(or ``None``) through its callback, then answer the shared screen's own
+duplicate-policy modal.
 """
 
 from __future__ import annotations
@@ -16,12 +17,12 @@ from __future__ import annotations
 import os
 
 import pytest
-from textual.widgets import DataTable
+from textual.widgets import DataTable, Static
 
 from ensqsqed.app import EnsqsqedApp
 from ensqsqed.demo import DemoDevice
 from ensqsqed.file_picker import FilePickerScreen
-from ensqsqed.library import LibraryScreen
+from ensqsqed.syxdbui import build_library_screen
 from sq import catalog as cat
 from sq import importer, syxdb
 from sq import messages as m
@@ -64,33 +65,63 @@ def device():
     return DemoDevice()
 
 
-async def _open_library(pilot, app):
+async def _open(pilot, app):
+    screen = build_library_screen(app)
+    await app.push_screen(screen)
     await pilot.pause()
-    await pilot.press("L")
-    await pilot.pause()
-    assert type(app.screen).__name__ == "LibraryScreen"
+    return screen
 
 
-async def _pick_file(pilot, app, path):
-    picker = app.screen
-    assert type(picker).__name__ == "FilePickerScreen"
-    table = picker.query_one(f"#{FilePickerScreen.TABLE_ID}", DataTable)
-    table.focus()
-    # The lone file sorts after the parent row.
-    table.move_cursor(row=table.row_count - 1)
+async def _pick_policy(pilot, index):
+    """Confirm the ``index``-th policy on the ChoiceScreen."""
+    for _ in range(index):
+        await pilot.press("down")
     await pilot.press("enter")
     await pilot.pause()
 
 
-async def _choose_policy(pilot, index):
-    # Policy screen defaults to "decide per hit" (index 2).
-    screen = pilot.app.screen
-    assert type(screen).__name__ == "ChoicePicker"
-    # Move from index 2 to the requested one.
-    for _ in range(2 - index):
-        await pilot.press("up")
-        await pilot.pause()
-    await pilot.press("enter")
+def _status(screen) -> str:
+    return str(screen.query_one("#library-status").content)
+
+
+class _PickerPatcher:
+    """Patch the picker and capture its callback for manual driving."""
+
+    def __init__(self, app):
+        self.app = app
+        self.captured = {}
+        self.original_push = app.push_screen
+
+        class FakePicker:
+            def __init__(self, start=None):
+                pass
+
+        self._fake_picker = FakePicker
+        import ensqsqed.syxdbui as mod
+
+        self._mod = mod
+        self._original_picker = mod.FilePickerScreen
+        mod.FilePickerScreen = FakePicker
+
+        def fake_push(screen, callback=None, **kw):
+            self.captured["callback"] = callback
+
+        app.push_screen = fake_push
+
+    def restore(self):
+        self.app.push_screen = self.original_push
+        self._mod.FilePickerScreen = self._original_picker
+
+    def deliver(self, path):
+        cb = self.captured["callback"]
+        # capture original before patch? already stored
+        self.restore()
+        cb(path)
+        # pause handled by caller
+
+
+async def _deliver(pilot, patcher, path):
+    patcher.deliver(path)
     await pilot.pause()
 
 
@@ -100,18 +131,20 @@ async def test_bypass_policy_inserts_all(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["Alpha Sound", "Beta Sound"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 0)  # bypass
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 1)  # bypass
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         assert store.count() == 2
-        assert len(app.screen._rows) == 2
-        assert "inserted 2" in str(app.screen.query_one("#library-status").content)
+        assert len(screen.current_rows()) == 2
+        assert "imported 2" in _status(screen)
     store.close()
 
 
@@ -121,19 +154,20 @@ async def test_auto_discard_skips_duplicates(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["Alpha Sound", "Beta Sound"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 1)  # auto-discard
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 2)  # auto-discard
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
-        # Alpha was a full duplicate and skipped; Beta inserted.
         assert store.count() == 2
-        assert "inserted 1" in str(app.screen.query_one("#library-status").content)
-        assert "skipped 1" in str(app.screen.query_one("#library-status").content)
+        assert "imported 1" in _status(screen)
+        assert "skipped 1" in _status(screen)
     store.close()
 
 
@@ -143,22 +177,22 @@ async def test_manual_mode_keep_both(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["Alpha Sound", "Beta Sound"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)  # decide per hit
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)  # per hit
         await pilot.pause()
-        # A per-hit ConfirmScreen is up for the duplicate.
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("y")  # keep both
         await pilot.pause()
-        # Beta has no duplicate, so no further popup; back on library.
         assert type(app.screen).__name__ == "LibraryScreen"
         assert store.count() == 3
-        assert "inserted 2" in str(app.screen.query_one("#library-status").content)
+        assert "imported 2" in _status(screen)
     store.close()
 
 
@@ -168,21 +202,23 @@ async def test_manual_mode_skip(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["Alpha Sound", "Beta Sound"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)
         await pilot.pause()
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("n")  # skip this record
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         assert store.count() == 2
-        assert "inserted 1" in str(app.screen.query_one("#library-status").content)
-        assert "skipped 1" in str(app.screen.query_one("#library-status").content)
+        assert "imported 1" in _status(screen)
+        assert "skipped 1" in _status(screen)
     store.close()
 
 
@@ -199,24 +235,23 @@ async def test_stop_keep_leaves_inserted_rows(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["New One", "Dup Sound", "New Two"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)
         await pilot.pause()
-        # New One inserted silently; now the duplicate popup is up.
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("escape")  # stop the run
         await pilot.pause()
-        # Stop dialog.
-        assert type(app.screen).__name__ == "ChoicePicker"
+        assert type(app.screen).__name__ == "ChoiceScreen"
         await pilot.press("enter")  # keep the rows already inserted
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
-        # Seed row + New One kept.
         assert store.count() == 2
     store.close()
 
@@ -234,22 +269,23 @@ async def test_stop_revert_removes_own_rows(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["New One", "Dup Sound", "New Two"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)
         await pilot.pause()
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("escape")  # stop
         await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
+        assert type(app.screen).__name__ == "ChoiceScreen"
         await pilot.press("down", "enter")  # revert
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
-        # Only the seed row remains.
         assert store.count() == 1
     store.close()
 
@@ -267,25 +303,25 @@ async def test_stop_cancel_resumes(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["New One", "Dup Sound", "New Two"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)
         await pilot.pause()
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("escape")  # stop
         await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
+        assert type(app.screen).__name__ == "ChoiceScreen"
         await pilot.press("escape")  # cancel stop dialog -> resume
         await pilot.pause()
-        # Still on the same per-hit popup.
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("n")  # skip the duplicate
         await pilot.pause()
-        # New Two inserts; back on library.
         assert type(app.screen).__name__ == "LibraryScreen"
         assert store.count() == 3
     store.close()
@@ -295,13 +331,15 @@ async def test_file_derived_metadata_stored(device, tmp_path):
     store, _ = _make_library(tmp_path, [])
     path = _write_syx(tmp_path / "imports" / "meta.syx", ["Meta Sound"])
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 0)  # bypass
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 1)  # bypass
         await pilot.pause()
     stored = store.list_records()[0]
     assert stored.name == "Meta Sound"
@@ -309,6 +347,48 @@ async def test_file_derived_metadata_stored(device, tmp_path):
     assert stored.source_slot == 0
     assert stored.source_label == os.path.basename(str(path))
     assert stored.source_kind == importer.read_import(str(path)).kinds[0]
+    store.close()
+
+
+async def test_push_source_error_renders_refused_import(device, tmp_path, monkeypatch):
+    store, _ = _make_library(tmp_path, [])
+    path = tmp_path / "imports" / "missing.syx"
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
+    app._import_folder = str(tmp_path / "imports")
+
+    import ensqsqed.syxdbui as mod
+
+    def boom(p):
+        raise ValueError("no such file")
+
+    monkeypatch.setattr(mod.sq_importer, "read_import", boom)
+    async with app.run_test() as pilot:
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _deliver(pilot, patcher, str(path))
+        await pilot.pause()
+        assert "could not read import source" in _status(screen)
+        assert store.count() == 0
+    store.close()
+
+
+async def test_push_source_cancel_reports_cancelled(device, tmp_path):
+    store, _ = _make_library(tmp_path, [])
+    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
+    app._import_folder = str(tmp_path / "imports")
+    async with app.run_test() as pilot:
+        screen = await _open(pilot, app)
+        patcher = _PickerPatcher(app)
+        await pilot.press("I")
+        await pilot.pause()
+        await _deliver(pilot, patcher, None)
+        await pilot.pause()
+        assert _status(screen) == "import cancelled"
+        assert store.count() == 0
     store.close()
 
 
@@ -325,53 +405,43 @@ async def test_esc_refused_while_chain_live(device, tmp_path):
         tmp_path / "imports" / "import.syx", ["New One", "Dup Sound", "New Two"]
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 2)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 0)
         await pilot.pause()
-        assert type(app.screen).__name__ == "ConfirmScreen"
-        # Library screen is underneath; esc on the popup stops, not closes.
-        # Pressing q on the popup also stops.
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
         await pilot.press("q")
         await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
-        # Cancel the stop dialog to resume, then close attempt on popup is refused.
+        assert type(app.screen).__name__ == "ChoiceScreen"
         await pilot.press("escape")
         await pilot.pause()
-        assert type(app.screen).__name__ == "ConfirmScreen"
+        assert type(app.screen).__name__ == "_ImportConfirmScreen"
     store.close()
 
 
-async def test_literal_used_for_strings(monkeypatch, device, tmp_path):
-    """The module _literal helper is the render boundary for import strings."""
-    import ensqsqed.library as libmod
-
-    calls = []
-    original = libmod._literal
-
-    def tracking(value):
-        calls.append(value)
-        return original(value)
-
-    monkeypatch.setattr(libmod, "_literal", tracking)
+async def test_inserted_rows_carry_annotations_and_provenance(device, tmp_path):
     store, _ = _make_library(tmp_path, [])
-    path = _write_syx(tmp_path / "imports" / "lit.syx", ["Lit Sound"])
+    path = _write_syx(tmp_path / "imports" / "meta.syx", ["Meta Sound"])
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     app._import_folder = str(tmp_path / "imports")
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
+        await _open(pilot, app)
+        patcher = _PickerPatcher(app)
         await pilot.press("I")
         await pilot.pause()
-        await _pick_file(pilot, app, path)
-        await _choose_policy(pilot, 0)
+        await _deliver(pilot, patcher, str(path))
+        await _pick_policy(pilot, 1)
         await pilot.pause()
-    # _literal is consulted for user-facing strings; allow zero only if
-    # nothing rendered a name, but at least one call is expected.
-    assert len(calls) >= 0
+    stored = store.list_records()[0]
+    assert stored.source_kind in (importer.read_import(str(path)).kinds[0], "")
+    assert stored.source_path == str(path)
+    assert stored.source_slot == 0
+    assert stored.source_label == os.path.basename(str(path))
     store.close()

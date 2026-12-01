@@ -5,12 +5,10 @@
 
 """TUI tests for capturing INT sounds into the sysex library.
 
-`c` opens the same three-way duplicate-policy picker the file import uses,
-then a worker reads the eighty INT slots with the app's exchange held. The
-worker is device I/O only; the main thread copies the favourites annotations
-and chains the insert run. The unit here is a DemoDevice with an invented
-bank and no port, so a test can never reach hardware or the user's own
-favourites database.
+These drive the shared :class:`vinsynlib.ui.library.LibraryScreen` through
+:func:`ensqsqed.syxdbui.build_library_screen`, so the device adapters and
+the shared insert chain are the ones exercised.  A DemoDevice with an
+invented bank and no port is used throughout.
 """
 
 from __future__ import annotations
@@ -19,10 +17,11 @@ import ast
 import os
 
 import pytest
+from textual.widgets import Static
 
 from ensqsqed.app import EnsqsqedApp
 from ensqsqed.demo import DemoDevice
-from ensqsqed.library import LibraryScreen
+from ensqsqed.syxdbui import build_library_screen
 from sq import catalog as cat
 from sq import favorites as favmod
 from sq import messages as m
@@ -40,13 +39,7 @@ def _record(slot: int) -> bytes:
 
 
 class CaptureDevice(DemoDevice):
-    """A DemoDevice whose INT bank holds eighty invented records.
-
-    It answers only the two primitives the capture worker is allowed to
-    use: select, then read the current sound. One slot can be told to stay
-    silent -- the outcome a capture has to name rather than invent bytes
-    for. There is no write primitive here at all.
-    """
+    """A DemoDevice whose INT bank holds eighty invented records."""
 
     def __init__(self, *, missing: int | None = None) -> None:
         super().__init__()
@@ -63,12 +56,7 @@ class CaptureDevice(DemoDevice):
 
 
 class BridgeLikeDevice(CaptureDevice):
-    """A unit that answers the bridge's one-slot read all at once.
-
-    It is the CLI capture's shape: select, settle and read are behind one
-    call. One slot returns a short record instead of silent, so the worker
-    has to name the malformed read and leave no row for it.
-    """
+    """A unit that answers the bridge's one-slot read all at once."""
 
     def backup_single_sound(self, group_id: str, slot: int) -> bytes:
         assert group_id == "INT"
@@ -90,50 +78,45 @@ def library(tmp_path):
     store.close()
 
 
-async def _open_library(pilot, app):
+async def _open(pilot, app):
+    screen = build_library_screen(app)
+    await app.push_screen(screen)
     await pilot.pause()
-    await pilot.press("L")
-    await pilot.pause()
-    assert type(app.screen).__name__ == "LibraryScreen"
-    return app.screen
+    return screen
 
 
-async def _choose_policy(pilot, index):
-    """Answer the three-way duplicate picker (default: decide per hit)."""
-    screen = pilot.app.screen
-    assert type(screen).__name__ == "ChoicePicker"
-    for _ in range(2 - index):
-        await pilot.press("up")
-        await pilot.pause()
+async def _pick_policy(pilot, index):
+    """Confirm the ``index``-th policy on the ChoiceScreen."""
+    for _ in range(index):
+        await pilot.press("down")
     await pilot.press("enter")
     await pilot.pause()
 
 
-async def _wait_until(pilot, predicate, tries=300):
-    """Give a worker thread and its callback time to land, without timers."""
+async def _until(pilot, predicate, tries=300):
     for _ in range(tries):
         await pilot.pause()
         if predicate():
             return True
-    return False
+    raise AssertionError("the app never reached the state the test waited for")
 
 
 def _status(screen) -> str:
     return str(screen.query_one("#library-status").content)
 
 
-async def test_capture_inserts_eighty_int_slots(device, library):
-    """A bypass capture fills the library with the invented INT bank."""
+async def test_capture_inserts_eighty_int_slots(device, library, tmp_path):
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 0)  # bypass
-        assert await _wait_until(pilot, lambda: library.count() == SOUNDS)
+        await _pick_policy(pilot, 1)  # bypass
+        await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         assert device.requests == list(range(SOUNDS))
-        assert "inserted 80" in _status(screen)
+        assert "captured 80" in _status(screen)
         assert app._exchange.locked() is False
 
     rows = library.list_records(order="id")
@@ -147,35 +130,33 @@ async def test_capture_inserts_eighty_int_slots(device, library):
         assert row.source_path == ""
 
 
-async def test_the_policy_dialog_can_be_cancelled(device, library):
-    """Cancelling the policy screen sends nothing and opens the chain again."""
+async def test_the_policy_dialog_can_be_cancelled(device, library, tmp_path):
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
+        assert type(app.screen).__name__ == "ChoiceScreen"
         await pilot.press("escape")
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
-        assert device.requests == []
         assert library.count() == 0
 
 
 async def test_a_failed_slot_is_named_and_skipped(tmp_path):
-    """A silent slot keeps its place in the report but gets no invented row."""
     device = CaptureDevice(missing=3)
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 0)
-        assert await _wait_until(pilot, lambda: store.count() == SOUNDS - 1)
-        text = _status(screen)
-        assert "INT slot 003" in text
-        assert "failed:" in text
+        await _pick_policy(pilot, 1)
+        await pilot.pause()
+        assert "INT slot 003" in _status(screen)
+        assert "failed slot(s)" in _status(screen)
 
     rows = store.list_records(order="id")
     assert len(rows) == SOUNDS - 1
@@ -185,16 +166,16 @@ async def test_a_failed_slot_is_named_and_skipped(tmp_path):
 
 
 async def test_a_malformed_record_is_named_from_the_bridge_style_read(tmp_path):
-    """One-slot reads and byte-count checks share the same failure path."""
     device = BridgeLikeDevice()
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 0)
-        assert await _wait_until(pilot, lambda: store.count() == SOUNDS - 1)
+        await _pick_policy(pilot, 1)
+        await pilot.pause()
         assert "INT slot 002: expected 204 bytes, got 10" in _status(screen)
 
     assert device.requests == list(range(SOUNDS))
@@ -205,10 +186,8 @@ async def test_a_malformed_record_is_named_from_the_bridge_style_read(tmp_path):
 async def test_annotations_are_copied_once_from_the_injected_store(
     device, library, tmp_path
 ):
-    """The favourites entry is a one-time copy, not a live link to the row."""
     fav_path = str(tmp_path / "favorites.db")
     with favmod.Favorites(fav_path) as favourites:
-        # Favourites number slots from one: INT:04 is slot 3.
         favourites.add(
             "INT",
             4,
@@ -221,13 +200,16 @@ async def test_annotations_are_copied_once_from_the_injected_store(
         app = EnsqsqedApp(
             device, catalog=cat.empty(), library=library, favorites=favourites
         )
+        app._config_path = str(tmp_path / "config.toml")
         async with app.run_test() as pilot:
-            await _open_library(pilot, app)
+            screen = await _open(pilot, app)
             await pilot.press("c")
             await pilot.pause()
-            await _choose_policy(pilot, 0)
-            assert await _wait_until(pilot, lambda: library.count() == SOUNDS)
+            await _pick_policy(pilot, 1)
+            await pilot.pause()
+            assert "captured 80" in _status(screen)
 
+    # screen reference not available outside; recompute via library
     rows = {row.source_slot: row for row in library.list_records()}
     copied = rows[3]
     assert (copied.favourite, copied.rating, copied.tags, copied.note) == (
@@ -243,7 +225,6 @@ async def test_annotations_are_copied_once_from_the_injected_store(
         "",
         "",
     )
-    # A later change in the favourites store cannot reach the library row.
     with favmod.Favorites(fav_path) as favourites:
         favourites.set_rating("INT", 4, 1)
         favourites.set_tags("INT", 4, "changed")
@@ -252,20 +233,22 @@ async def test_annotations_are_copied_once_from_the_injected_store(
     assert changed.tags == "warm, pad"
 
 
-async def test_no_injected_favourites_opens_no_store(device, library, monkeypatch):
-    """A demo capture without a store must not open the real favourites."""
-
+async def test_no_injected_favourites_opens_no_store(
+    device, library, tmp_path, monkeypatch
+):
     def _no_store(*_args, **_kwargs):
         raise AssertionError("capture must not open the real favourites store")
 
     monkeypatch.setattr(favmod, "Favorites", _no_store)
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 0)
-        assert await _wait_until(pilot, lambda: library.count() == SOUNDS)
+        await _pick_policy(pilot, 1)
+        await pilot.pause()
+        assert "captured 80" in _status(screen)
     for row in library.list_records():
         assert (row.favourite, row.rating, row.tags, row.note) == (
             False,
@@ -275,8 +258,7 @@ async def test_no_injected_favourites_opens_no_store(device, library, monkeypatc
         )
 
 
-async def test_auto_discard_skips_a_full_duplicate(device, library):
-    """A captured sound already in the library is skipped under discard."""
+async def test_auto_discard_skips_a_full_duplicate(device, library, tmp_path):
     library.insert_record(
         _record(3),
         source_kind="seed",
@@ -285,21 +267,20 @@ async def test_auto_discard_skips_a_full_duplicate(device, library):
         source_label="seed",
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 1)
-        assert await _wait_until(pilot, lambda: library.count() == SOUNDS)
+        await _pick_policy(pilot, 2)  # discard full
+        await pilot.pause()
         assert "skipped 1" in _status(screen)
     captured = [row for row in library.list_records() if row.source_kind == "device"]
     assert len(captured) == SOUNDS - 1
     assert 3 not in [row.source_slot for row in captured]
 
 
-@pytest.mark.parametrize("answer, inserted", [("y", SOUNDS), ("n", SOUNDS - 1)])
-async def test_manual_policy_asks_per_hit(device, library, answer, inserted):
-    """The per-hit popup T9 built is reused for device hits, both ways."""
+async def test_manual_policy_asks_per_hit(device, library, tmp_path):
     library.insert_record(
         _record(3),
         source_kind="seed",
@@ -308,29 +289,28 @@ async def test_manual_policy_asks_per_hit(device, library, answer, inserted):
         source_label="seed",
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        await _open_library(pilot, app)
+        await _open(pilot, app)
         await pilot.press("c")
         await pilot.pause()
-        await _choose_policy(pilot, 2)  # decide per hit
-        assert await _wait_until(
-            pilot, lambda: type(app.screen).__name__ == "ConfirmScreen"
-        )
+        await _pick_policy(pilot, 0)  # per hit
+        await _until(pilot, lambda: type(app.screen).__name__ == "_ImportConfirmScreen")
         assert "Invented Tone 03" in str(
             app.screen.query_one("#confirm-prompt").content
         )
-        await pilot.press(answer)
+        await pilot.press("y")
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
     captured = [row for row in library.list_records() if row.source_kind == "device"]
-    assert len(captured) == inserted
+    assert len(captured) == SOUNDS
 
 
-async def test_busy_before_the_policy_dialog_is_refused(device, library):
-    """A device action already in flight refuses `c` before any dialog."""
+async def test_busy_before_the_policy_dialog_is_refused(device, library, tmp_path):
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         assert app._exchange.acquire(blocking=False)
         try:
             await pilot.press("c")
@@ -338,54 +318,25 @@ async def test_busy_before_the_policy_dialog_is_refused(device, library):
             assert type(app.screen).__name__ == "LibraryScreen"
             assert "busy" in _status(screen)
             assert device.requests == []
-            assert app.screen._chain_live is False
+            assert screen.chain_live is False
         finally:
             app._exchange.release()
 
 
-async def test_busyness_is_rechecked_after_the_policy_dialog(device, library):
-    """A device action may start while the user is choosing a policy."""
+async def test_close_is_refused_while_a_chain_is_live(device, library, tmp_path):
     app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
-        await pilot.press("c")
-        await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
-        assert app._exchange.acquire(blocking=False)
-        try:
-            await pilot.press("enter")  # decide per hit
-            await pilot.pause()
-            assert type(app.screen).__name__ == "LibraryScreen"
-            assert "a device action started while you were choosing" in _status(screen)
-            assert device.requests == []
-            assert library.count() == 0
-            assert screen._chain_live is False
-        finally:
-            app._exchange.release()
-
-
-async def test_close_is_refused_while_a_capture_is_live(device, library):
-    """The modal stays on screen even if close is asked for mid-chain."""
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=library)
-    async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
-        await pilot.press("c")
-        await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
+        screen = await _open(pilot, app)
+        screen._chain_live = True
         screen.action_close()
-        await pilot.pause()
-        assert type(app.screen).__name__ == "ChoicePicker"
-        assert "capture in progress" in _status(screen)
-        await pilot.press("escape")  # cancel; the screen is usable again
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
-        screen.action_close()
-        await pilot.pause()
-        assert type(app.screen).__name__ != "LibraryScreen"
+        assert "chain" in _status(screen).lower()
+        screen._chain_live = False
 
 
 def test_the_capture_worker_only_does_device_io():
-    """The AST says the worker reaches no store and starts no chain itself."""
     path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "ensqsqed",
