@@ -336,33 +336,36 @@ async def test_close_is_refused_while_a_chain_is_live(device, library, tmp_path)
         screen._chain_live = False
 
 
-def test_the_capture_worker_only_does_device_io():
+def test_the_capture_adapter_only_does_device_io():
+    """The shared screen has no worker; the capture adapter runs
+    synchronously in the caller's thread, so the safety check now targets
+    ``EnsCaptureSource.items`` in ``ensqsqed/syxdblib.py`` instead of the
+    deleted ``_capture_worker``. It must still never reach the store, the
+    chain state or the busy flag; the favourites read is the adapter's
+    designed seam and is allowed.
+    """
     path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
         "ensqsqed",
-        "library.py",
+        "syxdblib.py",
     )
     with open(path, encoding="utf-8") as handle:
         tree = ast.parse(handle.read())
-    workers = [
+    classes = [
         node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_capture_worker"
+        if isinstance(node, ast.ClassDef) and node.name == "EnsCaptureSource"
     ]
-    assert len(workers) == 1
-    node = workers[0]
-    assert any(
-        isinstance(d, ast.Call)
-        and getattr(d.func, "id", "") == "work"
-        and any(
-            isinstance(kw.value, ast.Constant) and kw.value.value is True
-            for kw in d.keywords
-        )
-        for d in node.decorator_list
-    )
+    assert len(classes) == 1
+    methods = [
+        node
+        for node in ast.walk(classes[0])
+        if isinstance(node, ast.FunctionDef) and node.name == "items"
+    ]
+    assert len(methods) == 1
+    node = methods[0]
     forbidden = {
         "_library",
-        "_favorites",
         "insert_record",
         "find_matches",
         "discard",
@@ -377,6 +380,6 @@ def test_the_capture_worker_only_does_device_io():
         and inner.value.id == "self"
         and inner.attr in forbidden
     ]
-    assert not offenders, f"the capture worker reaches {sorted(set(offenders))}"
+    assert not offenders, f"the capture adapter reaches {sorted(set(offenders))}"
     names = {inner.attr for inner in ast.walk(node) if isinstance(inner, ast.Attribute)}
-    assert {"call_from_thread", "_token_ok", "_exchange"} <= names
+    assert "_exchange" in names

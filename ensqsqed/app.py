@@ -4885,18 +4885,9 @@ class EnsqsqedApp(App):
 
     def action_library(self) -> None:
         """``L``: open the sysex library browser."""
-        from ensqsqed.library import LibraryScreen
+        from ensqsqed.syxdbui import build_library_screen
 
-        screen = LibraryScreen(
-            library=self.library,
-            favorites=self.favorites,
-            write_gate=self._gate,
-            ui_state_path=self._config_path,
-            device=self.device,
-            exchange=self._exchange,
-            busy_gate=self._busy_gate,
-            is_busy=lambda: self._busy,
-        )
+        screen = build_library_screen(self)
         self.push_screen(screen)
 
     def library_send(

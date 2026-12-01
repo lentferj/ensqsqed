@@ -23,11 +23,13 @@ import pytest
 from textual.widgets import DataTable, Label
 from vinsynlib.ui.confirm import ConfirmScreen
 from vinsynlib.ui.hints import KeyHints
+from vinsynlib.ui.library import LibraryScreen
 
 from sq import banks
 from sq import catalog as cat
 from sq import config
 from sq import favorites as fav
+from sq import syxdb
 from ensqsqed.app import VIEW_ALL_FAVOURITES, EnsqsqedApp
 from ensqsqed.demo import DemoDevice
 from ensqsqed.fx import TYPE_CHANGE_WARNING
@@ -301,22 +303,24 @@ class TestStructuralRules:
                 yield node
 
     def _library_workers(self):
-        path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "ensqsqed",
-            "library.py",
-        )
-        with open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef):
-                continue
-            if any(
-                (isinstance(d, ast.Call) and getattr(d.func, "id", "") == "work")
-                or getattr(d, "id", "") == "work"
-                for d in node.decorator_list
-            ):
-                yield node
+        # The old ``ensqsqed/library.py`` is now a thin re-export; the
+        # shared screen lives in ``ensqsqed/syxdbui.py`` and its device
+        # adapters in ``ensqsqed/syxdblib.py``. Both are scanned so a
+        # worker added to either half of the shared path is caught.
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for filename in ("syxdbui.py", "syxdblib.py"):
+            path = os.path.join(root, "ensqsqed", filename)
+            with open(path, encoding="utf-8") as handle:
+                tree = ast.parse(handle.read())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                if any(
+                    (isinstance(d, ast.Call) and getattr(d.func, "id", "") == "work")
+                    or getattr(d, "id", "") == "work"
+                    for d in node.decorator_list
+                ):
+                    yield node
 
     def test_there_are_workers_to_check(self):
         assert list(self._workers())
@@ -352,8 +356,16 @@ class TestStructuralRules:
                     offenders.append(node.name)
         assert not offenders, f"worker(s) {offenders} set _busy themselves"
 
-    def test_library_has_workers_to_check(self):
-        assert list(self._library_workers())
+    def test_the_shared_library_path_has_no_workers(self):
+        """The shared screen reads the store on the main thread and the
+        adapters do device I/O synchronously in the caller's thread, so
+        no ``@work`` worker exists in ``ensqsqed/syxdbui.py`` or
+        ``ensqsqed/syxdblib.py`` to break the store/gate rules. The
+        check still fails if someone adds one, which is the point of
+        keeping the no-touch / no-busy scans below even though they are
+        currently vacuous.
+        """
+        assert list(self._library_workers()) == []
 
     def test_no_library_worker_touches_the_store_or_the_catalog(self):
         offenders = []
@@ -533,3 +545,30 @@ class TestAnImportedBankIsPersisted:
         assert saved["INT:001"] == "Ascension"
         assert saved["INT:002"] == "Waterspace"
         assert app.catalog.live_name("INT", 1) == "Ascension"
+
+
+class TestLibraryOpen:
+    """Pressing ``L`` opens the shared library screen with the app's store."""
+
+    async def test_pressing_L_opens_shared_library_screen(self, tmp_path):
+        from ensqsqed.demo import DemoDevice
+
+        store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
+        favorites = fav.Favorites(str(tmp_path / "favorites.db"))
+        app = EnsqsqedApp(
+            DemoDevice(),
+            catalog=cat.empty(),
+            library=store,
+            favorites=favorites,
+            config_path=str(tmp_path / "config.toml"),
+        )
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("L")
+            await pilot.pause()
+            assert isinstance(app.screen, LibraryScreen)
+            assert app.screen._library is store
+            await pilot.press("q")
+            await pilot.pause()
+            assert not isinstance(app.screen, LibraryScreen)
+        store.close()
