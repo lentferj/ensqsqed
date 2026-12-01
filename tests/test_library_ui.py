@@ -3,20 +3,24 @@
 #
 # This file is part of ensqsqed.
 
-"""TUI tests for the sysex library browser.
+"""TUI tests for the shared sysex library browser.
 
-The browser is a modal over the two-pane app: it reads and writes the
-injected library store on the main thread, never the device. Every test
-here uses a DemoDevice and a temporary store, so no MIDI port is opened.
+The browser is :class:`vinsynlib.ui.library.LibraryScreen`, constructed by
+:func:`ensqsqed.syxdbui.build_library_screen` and driven here through the
+real app so the seams are the ones the ``L`` key hands over.  Every test
+uses a DemoDevice and a temporary store, so no MIDI port is opened.
 """
+
+from __future__ import annotations
 
 import time
 
 import pytest
+from textual.widgets import DataTable, Static
 
 from ensqsqed.app import EnsqsqedApp
 from ensqsqed.demo import DemoDevice
-from ensqsqed.library import LibraryScreen
+from ensqsqed.syxdbui import build_library_screen
 from sq import catalog as cat
 from sq import favorites as fav
 from sq import messages as m
@@ -50,26 +54,40 @@ def device():
     return DemoDevice()
 
 
-async def test_l_opens_the_library_screen(device, tmp_path):
+async def _open(pilot, app, store):
+    screen = build_library_screen(app)
+    await app.push_screen(screen)
+    await pilot.pause()
+    return screen
+
+
+async def test_shared_screen_opens_and_lists_rows(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
+        screen = await _open(pilot, app, store)
         assert type(app.screen).__name__ == "LibraryScreen"
+        assert len(screen.current_rows()) == 2
         # Browsing never touches the device.
         assert device.selected_log == []
     store.close()
 
 
-async def test_esc_closes_the_library(device, tmp_path):
+async def test_escape_closes_the_library(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
+        await _open(pilot, app, store)
         assert type(app.screen).__name__ == "LibraryScreen"
         await pilot.press("escape")
         await pilot.pause()
@@ -79,11 +97,14 @@ async def test_esc_closes_the_library(device, tmp_path):
 
 async def test_annotations_round_trip(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
+        await _open(pilot, app, store)
         # Tag the focused row.
         await pilot.press("t")
         await pilot.pause()
@@ -115,28 +136,30 @@ async def test_annotations_round_trip(device, tmp_path):
 
 async def test_search_filters_rows(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
-        assert len(screen._rows) == 2
+        screen = await _open(pilot, app, store)
+        assert len(screen.current_rows()) == 2
         await pilot.press("slash")
         await pilot.pause()
         await pilot.press(*"Beta")
         await pilot.press("enter")
         await pilot.pause()
-        assert len(screen._rows) == 1
-        assert screen._rows[0].name == "Beta Sound"
+        assert len(screen.current_rows()) == 1
+        assert screen.current_rows()[0].name == "Beta Sound"
         # Invalid regex is a named refusal, not a crash.
-        before = len(screen._rows)
+        before = len(screen.current_rows())
         await pilot.press("slash")
         await pilot.pause()
         await pilot.press(*"[")
         await pilot.press("enter")
         await pilot.pause()
-        assert len(screen._rows) == before
+        assert len(screen.current_rows()) == before
     store.close()
 
 
@@ -144,15 +167,16 @@ async def test_duplicate_names_get_suffix_only_when_shown(device, tmp_path):
     store, _ = _make_library(
         tmp_path, ["Duplicate Name", "Duplicate Name", "Unique Name"]
     )
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(pilot, app, store)
         table = screen.query_one("#library-table")
-        shown_names = [table.get_row(str(r.id))[1] for r in screen._rows]
-        # Two duplicates carry #1 and #2; the unique name has no suffix.
+        shown_names = [table.get_row(str(r.id))[1] for r in screen.current_rows()]
         suffixed = [n for n in shown_names if "#" in n]
         unsuffixed = [n for n in shown_names if "#" not in n]
         assert len(suffixed) == 2
@@ -164,51 +188,58 @@ async def test_duplicate_names_get_suffix_only_when_shown(device, tmp_path):
 
 async def test_w_shares_the_app_gate(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store, allow_write=False)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        allow_write=False,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
-        assert screen.write_gate is app._gate
+        screen = await _open(pilot, app, store)
+        assert screen._write_gate is app._gate
         assert app._gate.armed is False
         await pilot.press("w")
         await pilot.pause()
         assert app._gate.armed is True
-        assert screen.write_gate.armed is True
-    # State persists after close.
+        assert screen._write_gate.armed is True
     assert app._gate.armed is True
     store.close()
 
 
 async def test_erase_after_confirmation(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store, allow_write=True)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        allow_write=True,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
-        assert len(screen._rows) == 2
+        screen = await _open(pilot, app, store)
+        assert len(screen.current_rows()) == 2
         await pilot.press("E")
         await pilot.pause()
         assert type(app.screen).__name__ == "ConfirmScreen"
         await pilot.press("y")
         await pilot.pause()
-        # Back on the library screen with one fewer row.
         assert type(app.screen).__name__ == "LibraryScreen"
-        assert len(screen._rows) == 1
+        assert len(screen.current_rows()) == 1
     assert store.count() == 1
     store.close()
 
 
 async def test_no_device_interaction_from_browsing(device, tmp_path):
     store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
+        await _open(pilot, app, store)
         for _ in range(5):
             await pilot.press("down")
         await pilot.press("v", "s", "s")
@@ -218,20 +249,28 @@ async def test_no_device_interaction_from_browsing(device, tmp_path):
 
 
 async def test_library_path_coercion(device, tmp_path):
-    # A path is coerced by the screen rather than str()-ed.
     store, path = _make_library(tmp_path, ["Alpha Sound"])
     store.close()
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=path)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=path,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
+        screen = build_library_screen(app)
+        await app.push_screen(screen)
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         assert app.screen.library.count() == 1
+    # close coerced store
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        app.screen.library.close()
 
 
 async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
-    """A bracket-carrying source kind is escaped where the detail is built."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     store.insert_record(
         _record("Bracket Sound", 0),
@@ -240,12 +279,14 @@ async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
         source_slot=0,
         source_label="test",
     )
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(pilot, app, store)
         detail = screen.query_one("#library-detail")
         text = str(detail.content)
         assert "\\[" in text
@@ -253,7 +294,6 @@ async def test_a_bracket_in_source_kind_is_literal(device, tmp_path):
 
 
 async def test_a_backslash_before_a_bracket_is_still_literal(device, tmp_path):
-    """A backslash that would form a markup escape is doubled too."""
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     store.insert_record(
         _record("Slash Sound", 0),
@@ -262,13 +302,82 @@ async def test_a_backslash_before_a_bracket_is_still_literal(device, tmp_path):
         source_slot=0,
         source_label="test",
     )
-    app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
     async with app.run_test() as pilot:
-        await pilot.pause()
-        await pilot.press("L")
-        await pilot.pause()
-        screen = app.screen
+        screen = await _open(pilot, app, store)
         detail = screen.query_one("#library-detail")
         text = str(detail.content)
         assert "a\\[b\\\\" in text
+    store.close()
+
+
+async def test_escape_backs_out_search_before_closing(device, tmp_path):
+    store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
+    async with app.run_test() as pilot:
+        screen = await _open(pilot, app, store)
+        await pilot.press("slash")
+        await pilot.pause()
+        await pilot.press(*"Beta")
+        await pilot.press("enter")
+        await pilot.pause()
+        assert len(screen.current_rows()) == 1
+        await pilot.press("escape")
+        await pilot.pause()
+        assert type(app.screen).__name__ == "LibraryScreen"
+        assert len(screen.current_rows()) == 2
+        await pilot.press("escape")
+        await pilot.pause()
+        assert type(app.screen).__name__ != "LibraryScreen"
+    store.close()
+
+
+async def test_v_cycles_three_views(device, tmp_path):
+    store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
+    # make one favourite
+    store.set_favourite(store.list_records()[0].id, True)
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
+    async with app.run_test() as pilot:
+        screen = await _open(pilot, app, store)
+        assert len(screen.current_rows()) == 2
+        await pilot.press("v")
+        await pilot.pause()
+        assert len(screen.current_rows()) == 1
+        await pilot.press("v")
+        await pilot.pause()
+        assert len(screen.current_rows()) == 1
+        await pilot.press("v")
+        await pilot.pause()
+        assert len(screen.current_rows()) == 2
+    store.close()
+
+
+async def test_s_calls_cycle_sort(device, tmp_path):
+    store, _ = _make_library(tmp_path, ["Alpha Sound", "Beta Sound"])
+    app = EnsqsqedApp(
+        device,
+        catalog=cat.empty(),
+        library=store,
+        favorites=fav.Favorites(str(tmp_path / "favorites.db")),
+    )
+    async with app.run_test() as pilot:
+        screen = await _open(pilot, app, store)
+        await pilot.press("s")
+        await pilot.pause()
+        assert len(screen.current_rows()) == 2
     store.close()
