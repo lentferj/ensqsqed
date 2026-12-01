@@ -29,7 +29,10 @@ leaves both directions one-way.
 
 from __future__ import annotations
 
-__all__ = ["EditGate"]
+__all__ = ["EditGate", "GATE_REFUSAL"]
+
+
+GATE_REFUSAL = "the write gate is locked; press w to arm it"
 
 
 class EditGate:
@@ -57,6 +60,12 @@ class EditGate:
     def describe(self) -> str:
         """The gate's state, in the family's words."""
         return "write gate ARMED" if self.armed else "write gate locked"
+
+    def check(self) -> str | None:
+        """``None`` when armed, else the refusal sentence. Never sends."""
+        if self.armed:
+            return None
+        return GATE_REFUSAL
 
     def refuse(self, what: str) -> str:
         """The message for a change refused because the gate is locked."""
