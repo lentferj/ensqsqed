@@ -50,6 +50,16 @@ is unchanged and the existing two confirmations, read-back verify and
 undo remain the only writer. The shared screen's `kind`/`slot` columns
 and three-way view cycle are the library's, not drift.
 
+## Search semantics
+
+The shared store matches `--search` (and the browser's search) as a
+regular expression against the name, **case-insensitively** unless the
+pattern says otherwise (`(?-i:...)`). The legacy local store was
+case-sensitive. This is named here because it is a visible behaviour
+change to anyone with a script that relied on the old casing; the
+library's spelling is the family's (nanosyned and x5ded matched the same
+way), so the project adopts it rather than re-fitting a local filter.
+
 ## Hardware verification
 
 Unit: ESI M4U eX (send 72:1 / receive 72:0, base channel 11). Full
