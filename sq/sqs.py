@@ -9,17 +9,12 @@
 # any later version.
 """Decoder for SoundQuest ``.sqs`` files.
 
-The format was determined by analysing the owner's own ``.sqs`` files (see
-``/tmp/opencode/sqs-analysis/REPORT.md``): a top-level IFF ``LIST``
-container holding one or more ``FORM ... BANK`` records, each of which
-carries a ``BODY`` chunk whose payload is either concatenated Ensoniq
-SysEx messages or SoundQuest-native data.
-
-The 32648-byte ``BODY`` whose first bytes are *not* ``F0 0F 06`` is
-SoundQuest-native data (an 8-byte header plus 80 slots of 408 nibble
-bytes). Its records do not match the instrument's SysEx layout and cannot
-be safely decoded into sounds, so that body is deliberately ignored rather
-than guessed at.
+The container walk (IFF ``LIST``/``FORM``, SysEx stream extraction, frame
+splitting, checksum verdicts, the MidiQuest-native refusal) is
+:mod:`vinsynlib.sysex`'s now, one copy for the family.  What stays here is
+the instrument-level decoding of a bank's payload into the 80 sound slots
+the ENSONIQ uses, plus the public :class:`Bank` shape and
+:func:`read_sqs` entry point the rest of the program depends on.
 """
 
 from __future__ import annotations
@@ -27,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+import vinsynlib.sysex
 from sq import messages as m
 
 __all__ = ["Bank", "read_sqs", "is_sqs_path"]
@@ -50,10 +46,6 @@ def is_sqs_path(path: str) -> bool:
     return str(path).lower().endswith(".sqs")
 
 
-def _is_all_zero(data: bytes) -> bool:
-    return all(byte == 0 for byte in data)
-
-
 def _decode_all_sounds(body: bytes) -> Optional[Bank]:
     packet = m.parse(body[:32647])
     if packet is None or not packet.is_all_sounds or not packet.size_is_right:
@@ -65,7 +57,7 @@ def _decode_all_sounds(body: bytes) -> Optional[Bank]:
     decoded_any = False
     for index in range(_SLOTS):
         chunk = payload[index * _PACKED : (index + 1) * _PACKED]
-        if _is_all_zero(chunk):
+        if all(byte == 0 for byte in chunk):
             continue
         slots[index] = m.from_nibbles(chunk)
         decoded_any = True
@@ -84,7 +76,7 @@ def _decode_single_sounds(body: bytes, block_count: int) -> Optional[Bank]:
     slots: List[Optional[bytes]] = [None] * _SLOTS
     decoded_any = False
     for index, block in enumerate(blocks):
-        if _is_all_zero(block):
+        if all(byte == 0 for byte in block):
             continue
         packet = m.parse(block)
         if packet is None or not packet.is_single_sound or not packet.size_is_right:
@@ -99,9 +91,6 @@ def _decode_single_sounds(body: bytes, block_count: int) -> Optional[Bank]:
 def _decode_body(body: bytes) -> Optional[Bank]:
     size = len(body)
     if size == 32648:
-        if body[:3] != b"\xf0\x0f\x06":
-            # SoundQuest-native body: deliberately ignored.
-            return None
         return _decode_all_sounds(body)
     if size == 33200:
         return _decode_single_sounds(body, 80)
@@ -109,68 +98,43 @@ def _decode_body(body: bytes) -> Optional[Bank]:
         return _decode_single_sounds(body, 20)
     if size == 416:
         return _decode_single_sounds(body, 1)
-    # Unknown BODY variant: skip.
+    # Unknown BODY variant (including an empty or native-only bank the
+    # library already collapsed to b""): skip.
     return None
 
 
-def _banks_in_form(data: bytes, form_offset: int, bound: int) -> List[Bank]:
-    result: List[Bank] = []
-    p = form_offset + 12
-    while p < bound:
-        while p < bound and not (
-            p + 4 <= len(data) and all(32 <= c < 127 for c in data[p : p + 4])
-        ):
-            p += 1
-        if p >= bound:
-            break
-        if p + 8 > bound:
-            raise ValueError("truncated chunk header in .sqs file")
-        chunk_id = data[p : p + 4]
-        chunk_size = int.from_bytes(data[p + 4 : p + 8], "big")
-        content_start = p + 8
-        content_end = content_start + chunk_size
-        if content_end > bound or content_end > len(data):
-            raise ValueError("truncated chunk body in .sqs file")
-        padded_end = min(content_end + (chunk_size & 1), bound)
-        content = data[content_start:content_end]
-        if chunk_id == b"BODY":
-            bank = _decode_body(content)
-            if bank is not None:
-                result.append(bank)
-        p = padded_end
-    return result
-
-
 def read_sqs(path: str) -> List[Bank]:
-    """Read an ``.sqs`` file and return its decoded banks in file order."""
+    """Read an ``.sqs`` file and return its decoded banks in file order.
+
+    The container is :mod:`vinsynlib.sysex`'s.  A file whose every banked
+    body is MidiQuest-native data is refused by the library as
+    :class:`vinsynlib.sysex.SqsUnsupported`; the legacy reader here
+    treated such a file as carrying no sounds, so it degrades to an empty
+    list rather than raising -- the observable behaviour the callers and
+    tests were built on (no fabricated sounds, no crash).  Structural
+    container errors (empty file, missing ``LIST``, truncated chunk, ...)
+    are *not* swallowed: they propagate as the library's ``ValueError``.
+    A missing file propagates as ``FileNotFoundError`` (the library does
+    not flatten it into a parse error).
+    """
     try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError as exc:
-        raise ValueError(f"cannot read .sqs file: {exc}") from exc
-
-    if not data:
-        raise ValueError("empty .sqs file")
-    if len(data) < 12 or data[:4] != b"LIST":
-        raise ValueError("not a valid .sqs file: missing LIST container")
-    list_size = int.from_bytes(data[4:8], "big")
-    if list_size < 4 or 8 + list_size > len(data):
-        raise ValueError("truncated LIST container in .sqs file")
-
-    form_offsets: List[int] = []
-    pos = 0
-    while True:
-        index = data.find(b"FORM", pos)
-        if index < 0:
-            break
-        if index + 12 <= len(data) and data[index + 8 : index + 12] == b"BANK":
-            form_offsets.append(index)
-        pos = index + 4
-    if not form_offsets:
-        raise ValueError("no FORM ... BANK records found in .sqs file")
+        sqs_file = vinsynlib.sysex.read_sqs(path)
+    except vinsynlib.sysex.SqsUnsupported:
+        # Native-only body (or bodies): degrade to "no sounds", matching the
+        # legacy reader.  SqsUnsupported subclasses ValueError, so this arm
+        # must precede any generic ValueError handling -- and we do not add
+        # such handling here, so structural errors propagate untouched.
+        return []
 
     banks: List[Bank] = []
-    for fi, form_offset in enumerate(form_offsets):
-        bound = form_offsets[fi + 1] if fi + 1 < len(form_offsets) else len(data)
-        banks.extend(_banks_in_form(data, form_offset, bound))
+    # Prefer the raw BODY contents the library now exposes: a body here is an
+    # ENSONIQ fixed-slot dump (80/20/1 slots of 415 bytes) rather than a
+    # concatenated SysEx stream, so the stream-extracted ``banks`` would
+    # collapse slot positions and lose empty-slot structure.  Fall back to
+    # ``banks`` only when no raw bodies are available (listed dialect).
+    payloads = sqs_file.bodies if sqs_file.bodies else sqs_file.banks
+    for payload in payloads:
+        bank = _decode_body(payload)
+        if bank is not None:
+            banks.append(bank)
     return banks

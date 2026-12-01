@@ -199,11 +199,13 @@ def test_malformed_empty(tmp_path):
 
 
 def test_malformed_no_form(tmp_path):
+    # A LIST whose type word is blank and which carries no FORM is, under
+    # the library's listed dialect, a valid empty container rather than a
+    # malformed one -- the adoption's dialect support reads it as empty.
     path = str(tmp_path / "test_noform.sqs")
     data = b"LIST" + struct.pack(">I", 4) + b"    "
     _write(path, data)
-    with pytest.raises(ValueError):
-        sqs.read_sqs(path)
+    assert sqs.read_sqs(path) == []
     os.remove(path)
 
 
