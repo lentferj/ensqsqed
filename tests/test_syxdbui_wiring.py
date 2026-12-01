@@ -1,0 +1,369 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# SPDX-FileCopyrightText: Copyright (C) 2026  ensqsqed contributors
+#
+# This file is part of ensqsqed.
+
+"""Wiring tests for the shared sysex library screen construction."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+from ensqsqed.demo import DemoDevice
+from ensqsqed.gate import EditGate
+from ensqsqed.syxdblib import EnsCaptureSource, EnsPreviewer, EnsSender
+from ensqsqed.syxdbui import build_library_screen
+from sq import config as cfg
+from sq import syxdb as sq_syxdb
+from vinsynlib.ui.library import LibraryScreen
+from vinsynlib.ui.work import BusyGate
+
+
+class FakeFavorites:
+    def __init__(self) -> None:
+        self.store: dict[tuple[str, int], object] = {}
+
+    def get(self, bank_id: str, number: int):
+        return self.store.get((bank_id, number))
+
+
+class FakeApp:
+    def __init__(
+        self,
+        *,
+        device=None,
+        library=None,
+        favorites=None,
+        config_path=None,
+    ) -> None:
+        self.device = device
+        self.library = library
+        self.favorites = favorites
+        self._config_path = config_path
+        self._write_gate = EditGate(armed=True)
+        self._exchange = threading.Lock()
+        self._busy_gate = BusyGate()
+        self._busy_flag = False
+        self._import_folder = None
+        self.screen = None
+        self._pushed: list[tuple[object, object]] = []
+
+    @property
+    def _gate(self):
+        return self._write_gate
+
+    @property
+    def _busy(self):
+        return self._busy_flag
+
+    def push_screen(self, screen, callback=None):
+        self._pushed.append((screen, callback))
+
+    def library_send(self, screen, writes, *, store_permanently=False):
+        self._last_send = (screen, writes, store_permanently)
+
+    def library_open_single_import(self, screen, records):
+        self._last_single = (screen, records)
+
+
+def _make_store(tmp_path: Path) -> sq_syxdb.SyxLibrary:
+    path = tmp_path / "library.db"
+    store = sq_syxdb.SyxLibrary(str(path))
+    from sq import messages as m
+
+    data = bytearray(m.SOUND_BYTES)
+    m.encode_name(data, "Alpha Sound")
+    store.insert_record(
+        bytes(data),
+        source_kind="syx",
+        source_path="invented.syx",
+        source_slot=0,
+        source_label="test",
+    )
+    return store
+
+
+def test_build_library_screen_returns_shared_screen(tmp_path):
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    assert isinstance(screen, LibraryScreen)
+    store.close()
+
+
+def test_build_library_screen_uses_app_library_path(tmp_path):
+    store = _make_store(tmp_path)
+    db_path = str(tmp_path / "library.db")
+    store.close()
+    app = FakeApp(
+        device=DemoDevice(), library=db_path, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    assert isinstance(screen, LibraryScreen)
+    assert screen._library.count() == 1
+    screen._library.close()
+
+
+def test_build_library_screen_none_library_uses_bound_default(tmp_path, monkeypatch):
+    opened = {}
+    real = sq_syxdb.SyxLibrary
+
+    def fake_library(path=None):
+        opened["path"] = path
+        # Use a tmp path to avoid touching real user file.
+        return real(str(tmp_path / "default.db"))
+
+    monkeypatch.setattr("ensqsqed.syxdbui.sq_syxdb.SyxLibrary", fake_library)
+    app = FakeApp(
+        device=DemoDevice(), library=None, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    assert isinstance(screen, LibraryScreen)
+    assert "path" in opened
+    screen._library.close()
+
+
+def test_build_library_screen_wires_adapters(tmp_path):
+    store = _make_store(tmp_path)
+    favorites = FakeFavorites()
+    app = FakeApp(
+        device=DemoDevice(),
+        library=store,
+        favorites=favorites,
+        config_path=str(tmp_path / "cfg.toml"),
+    )
+    screen = build_library_screen(app)
+    assert isinstance(screen._capture_source, EnsCaptureSource)
+    assert isinstance(screen._previewer, EnsPreviewer)
+    assert screen._send_handler.__self__.__class__ is EnsSender
+    assert screen._send_handler.__func__ is EnsSender.send
+    assert screen._write_gate is app._write_gate
+    store.close()
+
+
+class FakeStageScreen:
+    def __init__(self) -> None:
+        self.calls = []
+
+    def stage_import(self, rows=None, *, error=None):
+        self.calls.append({"rows": rows, "error": error})
+
+
+class FakeAnnotation:
+    def __init__(self, favourite=False, rating=0, tags="", note=""):
+        self.favourite = favourite
+        self.rating = rating
+        self.tags = tags
+        self.note = note
+
+
+class FakeSound:
+    def __init__(self, name, raw, index, annotation=None):
+        self.name = name
+        self.raw = raw
+        self.index = index
+        self.annotation = annotation
+
+
+class FakeImported:
+    def __init__(self, path, sounds, kinds=None, label=None):
+        self.path = path
+        self.sounds = sounds
+        self.kinds = kinds or ["syx"]
+        self.label = label
+
+
+def test_import_source_push_based_and_stages_rows(tmp_path, monkeypatch):
+    from ensqsqed.file_picker import FilePickerScreen
+    from sq import messages as m
+    from vinsynlib.ui.library import SourceRow
+
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+
+    result = screen._import_source()
+    assert result is None
+    assert len(app._pushed) == 1
+    picker, callback = app._pushed[0]
+    assert isinstance(picker, FilePickerScreen)
+
+    raw = bytearray(m.SOUND_BYTES)
+    m.encode_name(raw, "Picked Sound")
+    raw = bytes(raw)
+    imported = FakeImported(
+        path=str(tmp_path / "invented.syx"),
+        sounds=[
+            FakeSound("Picked Sound", raw, 7, FakeAnnotation(True, 4, "lead", "memo"))
+        ],
+        kinds=["syx"],
+        label="invented.syx",
+    )
+    monkeypatch.setattr("ensqsqed.syxdbui.sq_importer.read_import", lambda p: imported)
+
+    stage = FakeStageScreen()
+    app.screen = stage
+    callback(str(tmp_path / "invented.syx"))
+
+    assert len(stage.calls) == 1
+    rows = stage.calls[0]["rows"]
+    assert stage.calls[0]["error"] is None
+    assert isinstance(rows, list)
+    assert len(rows) == 1
+    row = rows[0]
+    assert isinstance(row, SourceRow)
+    assert row.source_path == str(tmp_path / "invented.syx")
+    assert row.source_kind == "syx"
+    assert row.source_label == "invented.syx"
+    assert row.slot == 7
+    assert row.favourite is True
+    assert row.rating == 4
+    assert row.tags == "lead"
+    assert row.note == "memo"
+    assert row.name == "Picked Sound"
+    assert row.record == raw
+    store.close()
+
+
+def test_import_source_dismissed_picker_stages_empty(tmp_path):
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    screen._import_source()
+    _, callback = app._pushed[0]
+    stage = FakeStageScreen()
+    app.screen = stage
+    callback(None)
+    assert stage.calls == [{"rows": None, "error": None}]
+    store.close()
+
+
+def test_import_source_read_error_stages_error(tmp_path, monkeypatch):
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    screen._import_source()
+    _, callback = app._pushed[0]
+
+    def boom(path):
+        raise ValueError("bad file")
+
+    monkeypatch.setattr("ensqsqed.syxdbui.sq_importer.read_import", boom)
+    stage = FakeStageScreen()
+    app.screen = stage
+    callback(str(tmp_path / "bad.syx"))
+    assert len(stage.calls) == 1
+    assert stage.calls[0]["rows"] is None
+    assert stage.calls[0]["error"] is not None
+    assert str(tmp_path / "bad.syx") in stage.calls[0]["error"]
+    assert "bad file" in stage.calls[0]["error"]
+    store.close()
+
+
+def test_import_source_no_crash_when_not_library_screen(tmp_path, monkeypatch):
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+
+    # Dismissed picker with no screen.
+    screen._import_source()
+    _, callback = app._pushed[0]
+    app.screen = None
+    callback(None)  # must not crash
+
+    # Dismissed picker with a screen lacking stage_import.
+    screen._import_source()
+    _, callback = app._pushed[1]
+    app.screen = object()
+    callback(None)  # must not crash
+
+    # Read error with non-library screen.
+    screen._import_source()
+    _, callback = app._pushed[2]
+    monkeypatch.setattr(
+        "ensqsqed.syxdbui.sq_importer.read_import",
+        lambda p: (_ for _ in ()).throw(ValueError("bad")),
+    )
+    app.screen = object()
+    callback(str(tmp_path / "bad.syx"))  # must not crash
+    store.close()
+
+
+def test_row_note_returns_digest_prefixes_for_stored_row(tmp_path):
+    store = _make_store(tmp_path)
+    app = FakeApp(
+        device=DemoDevice(), library=store, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    row = store.list_records()[0]
+    note = screen._row_note(row)
+    assert note == f"sound {row.sound_digest[:16]} · full {row.full_digest[:16]}"
+    store.close()
+
+
+def test_legacy_toggle_keys_migrate_once(tmp_path):
+    store = _make_store(tmp_path)
+    cfg_path = str(tmp_path / "config.toml")
+    settings = cfg.settings()
+    settings.save_ui_state("library_autopreview", True, cfg_path)
+    settings.save_ui_state("library_autoplay", False, cfg_path)
+
+    app = FakeApp(device=DemoDevice(), library=store, config_path=cfg_path)
+    build_library_screen(app)
+
+    assert settings.load_ui_bool("library.autopreview", cfg_path) is True
+    assert settings.load_ui_bool("library.autoplay", cfg_path) is False
+    # Old keys stay.
+    assert settings.load_ui_bool("library_autopreview", cfg_path) is True
+    assert settings.load_ui_bool("library_autoplay", cfg_path) is False
+
+    # Second build is a no-op - change old keys, new keys must not change.
+    settings.save_ui_state("library_autopreview", False, cfg_path)
+    settings.save_ui_state("library_autoplay", True, cfg_path)
+    build_library_screen(app)
+    assert settings.load_ui_bool("library.autopreview", cfg_path) is True
+    assert settings.load_ui_bool("library.autoplay", cfg_path) is False
+    store.close()
+
+
+def test_categories_save_scalar_and_followup_save_succeeds(tmp_path):
+    import tomllib
+
+    cfg_path = str(tmp_path / "config.toml")
+    cfg.save_ui_state(path=cfg_path, categories=["Bass", "Lead"])
+
+    data = tomllib.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    assert isinstance(data["categories"], str)
+
+    # A following save must succeed even though categories were present.
+    cfg.save_ui_state(path=cfg_path, library_autoplay=True)
+    loaded = cfg.load_ui_state(cfg_path)
+    assert loaded["categories"] == ["Bass", "Lead"]
+    assert loaded["library_autoplay"] is True
+
+
+def test_legacy_toml_list_categories_loads_as_list(tmp_path):
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        "# ensqsqed local config - gitignored, safe to delete.\n"
+        'categories = ["Bass", "Lead"]\n',
+        encoding="utf-8",
+    )
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Bass", "Lead"]
+    # Migration makes the file writable again; toggles must persist.
+    cfg.save_ui_state(path=str(cfg_path), library_autoplay=True)
+    loaded2 = cfg.load_ui_state(str(cfg_path))
+    assert loaded2["categories"] == ["Bass", "Lead"]
+    assert loaded2["library_autoplay"] is True

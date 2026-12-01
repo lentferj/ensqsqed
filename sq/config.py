@@ -38,6 +38,7 @@ to be able to tell which one is unhappy.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
@@ -59,6 +60,7 @@ __all__ = [
     "save_device_id",
     "load_ui_state",
     "save_ui_state",
+    "settings",
 ]
 
 #: Where the backup runs put their stamped directories.
@@ -71,6 +73,17 @@ __all__ = [
 DEFAULT_BACKUP_ROOT = str(Path.home() / "temp" / "sqr_backup")
 
 _settings = Settings("ensqsqed", DEFAULT_PATH)
+
+
+def settings() -> Settings:
+    """The module's own :class:`Settings` object.
+
+    Exposed so a consumer (the shared library screen) can use the same
+    owner as the application's other settings rather than constructing a
+    second one. Do not create a second owner.
+    """
+    return _settings
+
 
 #: Module-level aliases, so every existing call site reads the same as it
 #: did before: ``config.load_channel(path)``.
@@ -122,7 +135,55 @@ def load_backup_root(path: Optional[str] = None) -> str:
     return DEFAULT_BACKUP_ROOT
 
 
-def load_ui_state(path: Optional[str] = None) -> Dict[str, Any]:
+def _migrate_legacy_categories(  # noqa: C901
+    path: Optional[str], categories: list[Any]
+) -> None:
+    """Rewrite a legacy TOML-list categories value as a scalar JSON string.
+
+    The shared settings writer refuses files that hold lists, so a legacy
+    file with ``categories = [...]`` would block every later update. This
+    one-time migration rewrites the file in place, preserving only scalar
+    key-value pairs and any leading comment lines. A failure is silent:
+    the in-memory load already returned the list, and a later save will
+    retry through the normal path.
+    """
+    import tomllib
+
+    target = Path(path) if path is not None else Path(_settings.path)
+    try:
+        text = target.read_text(encoding="utf-8")
+    except OSError:
+        return
+    try:
+        data = tomllib.loads(text)
+    except Exception:
+        return
+    if not isinstance(data.get("categories"), list):
+        return
+    data["categories"] = json.dumps(sorted(categories))
+    header = []
+    for line in text.splitlines():
+        if line.startswith("#") or not line.strip():
+            header.append(line)
+        else:
+            break
+    lines = list(header)
+    for key, value in data.items():
+        if isinstance(value, bool):
+            lines.append(f"{key} = {'true' if value else 'false'}")
+        elif isinstance(value, (int, float)):
+            lines.append(f"{key} = {value}")
+        elif isinstance(value, str):
+            lines.append(f"{key} = {json.dumps(value)}")
+        # Tables/lists other than the migrated categories are dropped;
+        # this config only writes scalars.
+    try:
+        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except OSError:
+        return
+
+
+def load_ui_state(path: Optional[str] = None) -> Dict[str, Any]:  # noqa: C901
     """Load UI state: bank index, slot cursor, view mode, categories,
     rating filter, the remembered import folder, and the single-import
     opt-in choices."""
@@ -134,8 +195,24 @@ def load_ui_state(path: Optional[str] = None) -> Dict[str, Any]:
         result["slot_cursor"] = data["slot_cursor"]
     if "view_mode" in data and isinstance(data["view_mode"], str):
         result["view_mode"] = data["view_mode"]
-    if "categories" in data and isinstance(data["categories"], list):
-        result["categories"] = data["categories"]
+    # Categories used to be written as a TOML list; the shared settings
+    # writer refuses list-holding files, so they are now a scalar JSON
+    # string. Accept both forms, returning a list either way, and ignore
+    # anything that does not decode to a list. A legacy list is migrated
+    # to the scalar form on read so later updates (e.g. toggles) can
+    # persist through the settings writer's list guard.
+    if "categories" in data:
+        value = data["categories"]
+        if isinstance(value, list):
+            result["categories"] = list(value)
+            _migrate_legacy_categories(path, value)
+        elif isinstance(value, str):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, TypeError):
+                decoded = None
+            if isinstance(decoded, list):
+                result["categories"] = list(decoded)
     # `isinstance(True, int)` is True, so the bool check comes first or
     # `rating_stars = true` loads as a one-star filter -- the same trap the
     # channel setting has, on the one key where it would look like a filter
@@ -205,7 +282,6 @@ def save_ui_state(
         ("bank_index", bank_index),
         ("slot_cursor", slot_cursor),
         ("view_mode", view_mode),
-        ("categories", categories),
         ("rating_stars", rating_stars),
         ("rating_at_least", rating_at_least),
         ("scan_offer_dismissed", scan_offer_dismissed),
@@ -218,5 +294,18 @@ def save_ui_state(
     ):
         if value is not UNSET:
             changes[key] = value
+    # Categories are multi-valued; the settings writer refuses lists, so
+    # encode them as a scalar JSON string. None removes the key.
+    if categories is not UNSET:
+        if categories is None:
+            changes["categories"] = None
+        else:
+            changes["categories"] = json.dumps(sorted(categories))
     if changes:
+        # A legacy on-disk list blocks every update; migrate it first so
+        # the scalar write below can succeed.
+        on_disk = _settings.read(path)[0]
+        legacy = on_disk.get("categories")
+        if isinstance(legacy, list):
+            _migrate_legacy_categories(path, legacy)
         _settings.update(path, **changes)

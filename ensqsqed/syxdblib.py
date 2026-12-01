@@ -222,8 +222,26 @@ class EnsSender:
         ask_mode: ModeAsker | None = None,
     ) -> None:
         self._app = app
+        # ``None`` means "resolve from the app at call time" so the
+        # sender can be built before the screen exists. A value handed in
+        # (including by tests) is used verbatim.
         self._screen = screen
         self._ask_mode = ask_mode
+
+    @property
+    def screen(self) -> Any:
+        """The screen this sender hands banks to.
+
+        Resolves to the injected screen when one was given, otherwise to
+        ``app.screen`` at call time, so construction order no longer
+        matters and tests can still inject one.
+        """
+        if self._screen is not None:
+            return self._screen
+        app = self._app
+        if app is None:
+            return None
+        return getattr(app, "screen", None)
 
     def _default_ask_mode(self) -> ModeAsker | None:
         app = self._app
@@ -247,7 +265,8 @@ class EnsSender:
         """Convert the library's bank and hand it to the chosen mode."""
         if self._app is None:
             raise ValueError("send is not wired: no app")
-        if self._screen is None:
+        screen = self.screen
+        if screen is None:
             raise ValueError("send is not wired: no screen")
         app = self._app
         gate = getattr(app, "_gate", None)
@@ -311,12 +330,12 @@ class EnsSender:
             store_permanently = bool(index == 1)
             if valid and writes:
                 app.library_send(
-                    self._screen,
+                    screen,
                     writes,
                     store_permanently=store_permanently,
                 )
                 return
-            app.library_open_single_import(self._screen, list(bank.rows))
+            app.library_open_single_import(screen, list(bank.rows))
 
         ask_mode(choices, answered)
 
