@@ -156,11 +156,15 @@ class EnsCaptureSource:
         to one silent slot) ends the sweep the same way, rather than
         escaping as a bare exception the shared screen would not catch.
         """
+        # Reset before any refusal can return: the screen reads ``failures``
+        # after a successful sweep only, but a caller inspecting a refused
+        # one must see this sweep's emptiness, not the previous sweep's
+        # unread slots.
+        self.failures = []
         if self._device is None:
             raise ValueError("no device connection for capture")
         if self._device_busy() or not self._exchange.acquire(blocking=False):
             raise ValueError("busy -- device capture not started")
-        self.failures = []
         collected: list[CaptureItem] = []
         gate = self._busy_gate
         context = gate if gate is not None else contextlib.nullcontext()

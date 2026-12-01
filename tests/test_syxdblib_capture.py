@@ -108,6 +108,20 @@ def test_exchange_released():
     exchange.release()
 
 
+def test_a_refused_sweep_clears_the_previous_failures():
+    # A sweep that never started must not hand the screen the last
+    # sweep's unread slots: the failures list is this sweep's report.
+    device = CaptureDevice(missing=3)
+    state = {"busy": False}
+    source = make_source(device, is_busy=lambda: state["busy"])
+    source.items()
+    assert source.failures
+    state["busy"] = True
+    with pytest.raises(ValueError, match="busy"):
+        source.items()
+    assert source.failures == []
+
+
 def test_busy_exchange_refuses():
     device = CaptureDevice()
     exchange = threading.Lock()
