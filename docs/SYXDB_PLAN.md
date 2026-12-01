@@ -337,6 +337,17 @@ combinable into one policy:
 | auto-discard (`--discard`) | silently skip a `full` hit, keep everything else |
 | neither (default) | per-hit decision; TUI: a confirm popup per hit; CLI: keep the record with a loud warning line per hit (stderr), naming matched row id, name, and tier |
 
+### As adopted (vinsynlib sysex-db)
+
+The shared `vinsynlib.syxdb.add_cli` supplies the common flags: `--db`,
+`--dry-run`, `--no-dupe-check` / `--discard-full` / `--discard-sound`,
+`--search`, `--favs` / `--non-favs`, and
+`--rating-at-least` / `--rating-exactly`. The legacy `--discard` spelling
+remains a working alias of `--discard-full` on `db-import` and
+`db-capture`. The default per-hit policy is not an interactive prompt: it
+prints one loud stderr line per hit and inserts the record. `db-send`
+keeps its own `--dry-run` (print the plan, open no device).
+
 ## TUI — `ensqsqed/library.py`, opened from the main app with `L`
 
 A modal library browser over the two-pane app; screens never import
