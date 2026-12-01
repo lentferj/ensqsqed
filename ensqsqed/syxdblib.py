@@ -207,9 +207,11 @@ class EnsSender:
     what happens next is the whole project write path -- plan, confirm,
     backup, store, read-back verify, undo entry -- and it already exists
     in the import screens and the app's ``library_send`` hand-off. This
-    adapter therefore converts and routes; it writes nothing itself and
-    takes no gate, because the screens it hands the bank to re-check the
-    app's gate the way every import does.
+    adapter therefore converts and routes; it writes nothing itself. It
+    does check the app's write gate before asking the mode question, and
+    refuses a locked one, so the user is not walked through a choice that
+    cannot be sent; the screens it then hands the bank to re-check the
+    gate themselves, because every import does.
 
     The edit-buffer versus permanent-store choice that used to live on the
     local screen's checkbox moves into this adapter's own mode question,
