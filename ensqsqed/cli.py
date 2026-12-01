@@ -2219,14 +2219,13 @@ def build_parser() -> argparse.ArgumentParser:
     # The family's --db, --dry-run and dupe-policy flags, in the family's
     # own order and wording; the selection filters are left off because an
     # import shows no rows. --discard is retained as an alias of the
-    # library's --discard-full for scripts written against the old spelling.
-    add_cli(sp, selection=False)
-    sp.add_argument(
-        "--discard",
-        dest="dupe_policy",
-        action="store_const",
-        const=DuplicatePolicy.DISCARD_FULL.value,
-        help="alias of --discard-full: silently skip a full duplicate",
+    # library's --discard-full for scripts written against the old
+    # spelling. It joins the library's one mutex group, so naming two
+    # policies is refused by argparse instead of last-flag-wins.
+    add_cli(
+        sp,
+        selection=False,
+        policy_aliases=[(("--discard",), DuplicatePolicy.DISCARD_FULL)],
     )
 
     # db-list
@@ -2304,14 +2303,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # The family's policy machinery, without a --dry-run: a capture reads
     # the unit either way. --discard is retained as an alias of
-    # --discard-full for scripts written against the old spelling.
-    add_cli(sp, selection=False, dry_run=False)
-    sp.add_argument(
-        "--discard",
-        dest="dupe_policy",
-        action="store_const",
-        const=DuplicatePolicy.DISCARD_FULL.value,
-        help="alias of --discard-full: silently skip a full duplicate",
+    # --discard-full for scripts written against the old spelling, in the
+    # library's one mutex group.
+    add_cli(
+        sp,
+        selection=False,
+        dry_run=False,
+        policy_aliases=[(("--discard",), DuplicatePolicy.DISCARD_FULL)],
     )
     # The favourites path may follow the command as well as precede it.
     _inherit(parser, sp, "favorites")

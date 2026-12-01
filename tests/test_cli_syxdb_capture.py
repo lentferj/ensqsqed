@@ -268,6 +268,24 @@ class TestCaptureDuplicates:
         assert code != 0
         assert "not allowed with" in err
 
+    def test_discard_alias_joins_the_policy_mutex(
+        self, config_path, tmp_path, device, capsys
+    ):
+        # The old spelling is a policy flag like any other: naming it
+        # beside one of the canonical flags is an argparse error, never
+        # a silent last-flag-wins.
+        for other in ("--no-dupe-check", "--discard-full", "--discard-sound"):
+            code, _out, err = _run(
+                capsys,
+                config_path,
+                str(tmp_path / "library.db"),
+                "db-capture",
+                "--discard",
+                other,
+            )
+            assert code != 0
+            assert "not allowed with" in err
+
 
 class TestCaptureFailures:
     def test_a_silent_slot_is_named_and_skipped(

@@ -384,3 +384,20 @@ def test_mutually_exclusive_policies(config_path, tmp_path, capsys):
     )
     assert code != 0
     assert "not allowed with" in err
+
+
+def test_discard_alias_joins_the_policy_mutex(config_path, tmp_path, capsys):
+    # --discard is the library's --discard-full under its old spelling, in
+    # the same group: naming two policies is refused, not decided by order.
+    for other in ("--no-dupe-check", "--discard-full", "--discard-sound"):
+        code, _out, err = _run(
+            capsys,
+            config_path,
+            str(tmp_path / "library.db"),
+            "db-import",
+            "x.syx",
+            "--discard",
+            other,
+        )
+        assert code != 0
+        assert "not allowed with" in err
