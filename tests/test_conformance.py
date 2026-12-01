@@ -21,7 +21,12 @@ in the library: what drifted was never a bug anyone chose, it was a copy
 that nobody had a second copy to compare against.
 """
 
+from typing import ClassVar
+
+from textual.binding import Binding
+
 from ensqsqed.app import _HELP, KEY_HINTS, EnsqsqedApp, build_parser
+from ensqsqed.library import LibraryScreen
 from sq.terms import TERMS
 from vinsynlib import conformance
 
@@ -132,3 +137,29 @@ def test_the_legend_caps_where_ensqsqed_needs_it() -> None:
 
 def test_the_vocabulary_is_declared() -> None:
     assert not conformance.check_terms(TERMS)
+
+
+def test_the_library_screen_keeps_the_family_keys() -> None:
+    # The shared screen's bindings are exactly the family's library keys.
+    assert not conformance.check_library_screen(LibraryScreen)
+
+    # `escape` and `q` close the modal; the checker deliberately omits
+    # them from LIBRARY_KEYS, so a screen is free to spell them its own
+    # way (here, the shared screen's own spelling).
+    assert "escape" not in {key for key, _ in conformance.LIBRARY_KEYS}
+    assert "q" not in {key for key, _ in conformance.LIBRARY_KEYS}
+
+    # Not a rubber stamp: renaming the shared `i` send key to `x` is
+    # reported, with where the action went.
+    class Drifted(LibraryScreen, inherit_bindings=False):
+        BINDINGS: ClassVar[list[Binding]] = [
+            Binding("x", "send", "Send")
+            if getattr(binding, "key", None) == "i"
+            else binding
+            for binding in LibraryScreen.BINDINGS
+        ]
+
+    problems = conformance.check_library_screen(Drifted)
+    assert problems
+    assert any("i is not bound" in problem for problem in problems)
+    assert any("send is not reachable from i" in problem for problem in problems)
