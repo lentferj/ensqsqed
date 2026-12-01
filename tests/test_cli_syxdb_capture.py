@@ -240,7 +240,7 @@ class TestCaptureDuplicates:
         assert len(_rows(db)) == SOUNDS
         assert "inserted 0" in out
         assert "skipped 80 full duplicate(s)" in out
-        assert "-> skip: full (100% duplicate)" in out
+        assert "-> skip: 100% duplicate (sound and FX identical)" in out
         assert "warning" not in err.lower()
 
     def test_no_dupe_check_inserts_eighty_more(
@@ -263,7 +263,7 @@ class TestCaptureDuplicates:
             str(tmp_path / "library.db"),
             "db-capture",
             "--no-dupe-check",
-            "--discard",
+            "--discard-full",
         )
         assert code != 0
         assert "not allowed with" in err

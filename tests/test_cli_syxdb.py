@@ -163,7 +163,7 @@ def test_discard_skips_a_full_hit(config_path, tmp_path, capsys):
 
     code, out, err = _run(capsys, config_path, db, "db-import", str(path), "--discard")
     assert code == 0
-    assert "skip: full (100% duplicate)" in out
+    assert "skip: 100% duplicate (sound and FX identical)" in out
     assert "inserted 0" in out
     assert err == ""
 
@@ -374,7 +374,13 @@ def test_no_db_command_needs_a_device_or_a_gate():
 def test_mutually_exclusive_policies(config_path, tmp_path, capsys):
     db = str(tmp_path / "library.db")
     code, _out, err = _run(
-        capsys, config_path, db, "db-import", "x.syx", "--no-dupe-check", "--discard"
+        capsys,
+        config_path,
+        db,
+        "db-import",
+        "x.syx",
+        "--no-dupe-check",
+        "--discard-full",
     )
     assert code != 0
     assert "not allowed with" in err

@@ -96,7 +96,7 @@ def test_report_lists_groups_and_deletes_nothing(config_path, tmp_path, capsys):
     assert code == 0
     assert "group: sound digest" in out
     assert "best" in out
-    assert "full (100% duplicate)" in out
+    assert "100% duplicate (sound and FX identical)" in out
     assert "names differ" in out
     assert err == ""
 
@@ -118,7 +118,7 @@ def test_report_is_the_default_for_a_bare_invocation(config_path, tmp_path, caps
 
     code, out, _err = _run(capsys, config_path, db, "db-dedupe", "--report")
     assert code == 0
-    assert "full (100% duplicate)" in out
+    assert "100% duplicate (sound and FX identical)" in out
 
 
 def test_discard_keeps_the_best_row_and_merges_annotations(

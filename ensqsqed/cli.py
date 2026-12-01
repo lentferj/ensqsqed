@@ -45,6 +45,18 @@ from vinsynlib.render import progress
 from vinsynlib.spec import (
     EXIT_OK,
 )
+from vinsynlib.syxdb import (
+    TIER_TEXT,
+    Ask,
+    DuplicatePolicy,
+    Insert,
+    Skip,
+    add_cli,
+    apply_policy,
+    policy_of,
+    selection_of,
+    ImportRun,
+)
 
 __all__ = ["main", "build_parser"]
 
@@ -207,7 +219,7 @@ def _library_store(args, *, create: bool = True):
 def _db_warning(slot: int, name: str, match) -> None:
     """One loud line naming the stored row, its name and the tier."""
 
-    text = f"{match.tier} (100% duplicate)"
+    text = TIER_TEXT.get(match.tier, match.tier)
     if getattr(match, "names_differ", False):
         text += "; names differ"
     print(
@@ -217,37 +229,40 @@ def _db_warning(slot: int, name: str, match) -> None:
     )
 
 
-def _db_import_source(library, args, source, policy, group=None) -> None:
+def _db_import_source(library, args, source, policy, group=None, run=None) -> None:
     """Import one file's sounds, reporting each record's fate."""
 
     source_kind = source.kinds[0] if getattr(source, "kinds", None) else ""
     source_label = group if group is not None else os.path.basename(source.path)
     print(f"{source.path}: {source.summary()}")
     inserted = 0
-    skipped = 0
+    skipped_full = 0
+    skipped_fx = 0
     warned = 0
     for sound in source.sounds:
         matches = (
             []
-            if policy == "bypass"
+            if policy is DuplicatePolicy.BYPASS
             else library.find_matches(sound.raw, kind=syxdb.SOUND)
         )
-        skipped_hit = None
-        if policy == "discard":
-            for match in matches:
-                if match.tier == "full":
-                    skipped_hit = match
-                    break
-        if skipped_hit is not None:
-            skipped += 1
+        decision = (
+            Insert()
+            if policy is DuplicatePolicy.BYPASS
+            else apply_policy(matches, policy)
+        )
+        if isinstance(decision, Skip):
+            if decision.match.tier == "full":
+                skipped_full += 1
+            else:
+                skipped_fx += 1
             print(
                 f"  slot {sound.index:03d}  {sound.name}  -> skip: "
-                f"full (100% duplicate) of row {skipped_hit.row.id} "
-                f'"{skipped_hit.row.name}"'
+                f"{decision.reason} of row {decision.match.row.id} "
+                f'"{decision.match.row.name}"'
             )
             continue
-        if policy == "warn":
-            for match in matches:
+        if isinstance(decision, Ask):
+            for match in decision.matches:
                 _db_warning(sound.index, sound.name, match)
                 warned += 1
         if getattr(args, "dry_run", False):
@@ -263,11 +278,14 @@ def _db_import_source(library, args, source, policy, group=None) -> None:
             source_label=source_label,
         )
         inserted += 1
+        if run is not None:
+            run.record_insert(row_id)
         print(f"  slot {sound.index:03d}  {sound.name}  -> row {row_id}")
     verb = "would insert" if getattr(args, "dry_run", False) else "inserted"
     print(
-        f"\\n{source.path}: {verb} {inserted}, skipped {skipped} "
-        f"full duplicate(s), {warned} duplicate warning(s)"
+        f"\n{source.path}: {verb} {inserted}, skipped {skipped_full} full "
+        f"duplicate(s), skipped {skipped_fx} same-sound hit(s), "
+        f"{warned} duplicate warning(s)"
     )
 
 
@@ -290,12 +308,13 @@ def _cmd_db_import(_device, args) -> int:
         except Exception as exc:
             raise SystemExit(f"error: cannot read {path}: {exc}") from None
 
-    policy = getattr(args, "dupe_policy", None) or "warn"
+    policy = policy_of(args)
+    run = ImportRun()
     with _library_store(args, create=not getattr(args, "dry_run", False)) as library:
         for source in sources:
-            _db_import_source(library, args, source, policy, group)
+            _db_import_source(library, args, source, policy, group, run)
         if not getattr(args, "dry_run", False):
-            print(f"\\nlibrary now holds {library.count()} sound(s)")
+            print(f"\nlibrary now holds {library.count()} sound(s)")
     return 0
 
 
@@ -303,20 +322,21 @@ def _cmd_db_list(_device, args) -> None:
     """List or search the sysex library. Offline."""
     from vinsynlib.favorites import rating_cell
 
+    selection = selection_of(args)
     at_least = (
         None
-        if args.rating_at_least is None
-        else _rating_stars(args.rating_at_least, "--rating-at-least")
+        if selection.rating_at_least is None
+        else _rating_stars(selection.rating_at_least, "--rating-at-least")
     )
     exactly = (
         None
-        if args.rating_exactly is None
-        else _rating_stars(args.rating_exactly, "--rating-exactly")
+        if selection.rating_equal is None
+        else _rating_stars(selection.rating_equal, "--rating-exactly")
     )
     with _library_store(args) as library:
         rows = library.list_records(
             search=args.search,
-            favourites=True if args.favs else None,
+            favourites=selection.favs,
             rating_equal=exactly,
             rating_at_least=at_least,
             order=args.order,
@@ -416,7 +436,7 @@ def _cmd_db_dedupe(_device, args) -> None:
             best_line = f"  best  {group.best.id}  {best_name}  {stars}  {fav}"
             print(best_line.rstrip())
             for row, tier in pairs[1:]:
-                text = f"{tier} (100% duplicate)"
+                text = TIER_TEXT.get(tier, tier)
                 if tier == "full" and row.name != group.best.name:
                     text += "; names differ"
                 print(f"  {row.id}  {row.name}  {text}")
@@ -477,13 +497,6 @@ def _db_capture_annotations(args, slots: Sequence[int]) -> Dict[int, Any]:
         favorites.close()
 
 
-def _db_skip(matches, policy: str):
-    """The full hit a discard policy skips on, or ``None`` to insert."""
-    if policy == "discard":
-        return next((match for match in matches if match.tier == "full"), None)
-    return None
-
-
 def _cmd_db_capture(device, args) -> int:
     """Read INT sounds off the unit into the library. **This is a read.**
 
@@ -496,7 +509,7 @@ def _cmd_db_capture(device, args) -> int:
     inserted is warned about like any other.
     """
     slots = _db_capture_slots(args)
-    policy = getattr(args, "dupe_policy", None) or "warn"
+    policy = policy_of(args)
     annotations = _db_capture_annotations(args, slots)
     total = len(slots)
     print(f"device: {total} INT sound(s) to capture")
@@ -514,7 +527,10 @@ def _cmd_db_capture(device, args) -> int:
         if done == total:
             print(file=sys.stderr)
 
-    inserted = skipped = warned = 0
+    inserted = 0
+    skipped_full = 0
+    skipped_fx = 0
+    warned = 0
     failed: List[Tuple[int, str]] = []
     with _library_store(args) as library:
         for done, slot in enumerate(slots, 1):
@@ -535,21 +551,28 @@ def _cmd_db_capture(device, args) -> int:
             name = m.sound_name(record).rstrip()
             matches = (
                 []
-                if policy == "bypass"
+                if policy is DuplicatePolicy.BYPASS
                 else library.find_matches(record, kind=syxdb.SOUND)
             )
-            hit = _db_skip(matches, policy)
-            if hit is not None:
-                skipped += 1
+            decision = (
+                Insert()
+                if policy is DuplicatePolicy.BYPASS
+                else apply_policy(matches, policy)
+            )
+            if isinstance(decision, Skip):
+                if decision.match.tier == "full":
+                    skipped_full += 1
+                else:
+                    skipped_fx += 1
                 print(
                     f"  slot {slot:03d}  {name}  -> skip: "
-                    f"full (100% duplicate) of row {hit.row.id} "
-                    f'"{hit.row.name}"'
+                    f"{decision.reason} of row {decision.match.row.id} "
+                    f'"{decision.match.row.name}"'
                 )
                 _progress(done)
                 continue
-            if policy == "warn":
-                for match in matches:
+            if isinstance(decision, Ask):
+                for match in decision.matches:
                     _db_warning(slot, name, match)
                     warned += 1
             entry = annotations.get(slot)
@@ -570,8 +593,9 @@ def _cmd_db_capture(device, args) -> int:
             _progress(done)
         held = library.count()
     print(
-        f"\ndevice: inserted {inserted}, skipped {skipped} "
-        f"full duplicate(s), {warned} duplicate warning(s)"
+        f"\ndevice: inserted {inserted}, skipped {skipped_full} full "
+        f"duplicate(s), skipped {skipped_fx} same-sound hit(s), "
+        f"{warned} duplicate warning(s)"
     )
     if failed:
         named = ", ".join(f"{slot:03d}" for slot, _message in failed)
@@ -592,15 +616,16 @@ def _cmd_db_send(device, args) -> int:
     from sq import banks as _banks
 
     dry_run = bool(getattr(args, "dry_run", False))
+    selection = selection_of(args)
     at_least = (
         None
-        if getattr(args, "rating_at_least", None) is None
-        else _rating_stars(args.rating_at_least, "--rating-at-least")
+        if selection.rating_at_least is None
+        else _rating_stars(selection.rating_at_least, "--rating-at-least")
     )
     exactly = (
         None
-        if getattr(args, "rating_exactly", None) is None
-        else _rating_stars(args.rating_exactly, "--rating-exactly")
+        if selection.rating_equal is None
+        else _rating_stars(selection.rating_equal, "--rating-exactly")
     )
 
     # Parse --sound ID=DST mappings (syntax + range) before any store work.
@@ -625,7 +650,7 @@ def _cmd_db_send(device, args) -> int:
     with _library_store(args, create=not dry_run) as library:
         rows = library.list_records(
             search=getattr(args, "search", None),
-            favourites=True if getattr(args, "favs", False) else None,
+            favourites=selection.favs,
             rating_equal=exactly,
             rating_at_least=at_least,
             order="id",
@@ -2191,58 +2216,24 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument(
         "--group", default=None, metavar="G", help="select one source group"
     )
-    policy = sp.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--no-dupe-check",
-        dest="dupe_policy",
-        action="store_const",
-        const="bypass",
-        help="insert every sound, with no duplicate check or warning",
-    )
-    policy.add_argument(
+    # The family's --db, --dry-run and dupe-policy flags, in the family's
+    # own order and wording; the selection filters are left off because an
+    # import shows no rows. --discard is retained as an alias of the
+    # library's --discard-full for scripts written against the old spelling.
+    add_cli(sp, selection=False)
+    sp.add_argument(
         "--discard",
         dest="dupe_policy",
         action="store_const",
-        const="discard",
-        help="silently skip a full duplicate (sound identical)",
-    )
-    sp.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="list what would be inserted or skipped; store nothing",
-    )
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
+        const=DuplicatePolicy.DISCARD_FULL.value,
+        help="alias of --discard-full: silently skip a full duplicate",
     )
 
     # db-list
     sp = sub.add_parser("db-list", help="list or search the sysex library (offline)")
-    sp.add_argument(
-        "--search",
-        default=None,
-        metavar="RE",
-        help="regular expression matched against the stored name",
-    )
-    sp.add_argument(
-        "--favs", action="store_true", default=False, help="only favourites"
-    )
-    sp.add_argument(
-        "--rating-at-least",
-        type=int,
-        default=None,
-        metavar="0-5",
-        help="only rows rated this many stars or more",
-    )
-    sp.add_argument(
-        "--rating-exactly",
-        type=int,
-        default=None,
-        metavar="0-5",
-        help="only rows rated exactly this many stars",
-    )
+    # The family's --db and selection filters, in the family's order and
+    # wording. --order and --inactive are this store's own questions.
+    add_cli(sp, policy=False, dry_run=False)
     sp.add_argument(
         "--order",
         default="id",
@@ -2255,57 +2246,31 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="also show soft-hidden rows",
     )
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
 
     # db-fav
     sp = sub.add_parser(
         "db-fav", help="toggle a library row's favourite flag (offline)"
     )
     sp.add_argument("id", type=int, metavar="ID")
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    add_cli(sp, policy=False, dry_run=False, selection=False)
 
     # db-rate
     sp = sub.add_parser("db-rate", help="rate a library row 0-5 (offline)")
     sp.add_argument("id", type=int, metavar="ID")
     sp.add_argument("stars", type=int, metavar="STARS")
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    add_cli(sp, policy=False, dry_run=False, selection=False)
 
     # db-tag
     sp = sub.add_parser("db-tag", help="replace a library row's tags (offline)")
     sp.add_argument("id", type=int, metavar="ID")
     sp.add_argument("tags", metavar="TAGS")
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    add_cli(sp, policy=False, dry_run=False, selection=False)
 
     # db-note
     sp = sub.add_parser("db-note", help="replace a library row's note (offline)")
     sp.add_argument("id", type=int, metavar="ID")
     sp.add_argument("note", metavar="TEXT")
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    add_cli(sp, policy=False, dry_run=False, selection=False)
 
     # db-dedupe
     sp = sub.add_parser(
@@ -2324,12 +2289,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="discard every non-best row, merging annotations into the best",
     )
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    add_cli(sp, policy=False, dry_run=False, selection=False)
 
     # db-capture
     sp = sub.add_parser(
@@ -2342,26 +2302,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="N",
         help="capture one INT slot (0-79); repeat for a subset",
     )
-    policy = sp.add_mutually_exclusive_group()
-    policy.add_argument(
-        "--no-dupe-check",
-        dest="dupe_policy",
-        action="store_const",
-        const="bypass",
-        help="insert every sound, with no duplicate check or warning",
-    )
-    policy.add_argument(
+    # The family's policy machinery, without a --dry-run: a capture reads
+    # the unit either way. --discard is retained as an alias of
+    # --discard-full for scripts written against the old spelling.
+    add_cli(sp, selection=False, dry_run=False)
+    sp.add_argument(
         "--discard",
         dest="dupe_policy",
         action="store_const",
-        const="discard",
-        help="silently skip a full duplicate (sound identical)",
-    )
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
+        const=DuplicatePolicy.DISCARD_FULL.value,
+        help="alias of --discard-full: silently skip a full duplicate",
     )
     # The favourites path may follow the command as well as precede it.
     _inherit(parser, sp, "favorites")
@@ -2378,29 +2328,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="send library row ID to INT destination slot DST (0-79); repeatable",
     )
     sp.add_argument(
-        "--search",
-        default=None,
-        metavar="RE",
-        help="regular expression matched against the stored name",
-    )
-    sp.add_argument(
-        "--favs", action="store_true", default=False, help="only favourites"
-    )
-    sp.add_argument(
-        "--rating-at-least",
-        type=int,
-        default=None,
-        metavar="0-5",
-        help="only rows rated this many stars or more",
-    )
-    sp.add_argument(
-        "--rating-exactly",
-        type=int,
-        default=None,
-        metavar="0-5",
-        help="only rows rated exactly this many stars",
-    )
-    sp.add_argument(
         "--store-permanently",
         action="store_true",
         default=False,
@@ -2412,12 +2339,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="print the plan; send nothing and open no device",
     )
-    sp.add_argument(
-        "--db",
-        default=None,
-        metavar="PATH",
-        help="sysex library database (default: beside the favourites database)",
-    )
+    # The family's --db and selection filters, in the family's order and
+    # wording.
+    add_cli(sp, policy=False, dry_run=False, selection=True)
     # The gate may follow the command as well as precede it.
     _inherit(parser, sp, "yes")
 
