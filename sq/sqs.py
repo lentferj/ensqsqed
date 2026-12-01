@@ -91,6 +91,14 @@ def _decode_single_sounds(body: bytes, block_count: int) -> Optional[Bank]:
 def _decode_body(body: bytes) -> Optional[Bank]:
     size = len(body)
     if size == 32648:
+        if body[:3] != b"\xf0\x0f\x06":
+            # SoundQuest-native all-sounds body: its records do not match
+            # the instrument's SysEx layout, so it is deliberately ignored
+            # rather than guessed at. The library now exposes every raw
+            # body, including this one, when a file also carries a body it
+            # can decode -- without the guard the native bytes would reach
+            # ``m.parse`` and raise instead of being skipped as before.
+            return None
         return _decode_all_sounds(body)
     if size == 33200:
         return _decode_single_sounds(body, 80)

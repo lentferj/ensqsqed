@@ -250,3 +250,27 @@ def test_native_32648_non_f0_ignored(tmp_path):
     banks = sqs.read_sqs(path)
     assert banks == []
     os.remove(path)
+
+
+def test_mixed_native_and_valid_bodies_skip_only_the_native(tmp_path):
+    """A native all-sounds body beside a decodable one is skipped, not fatal.
+
+    The library keeps raw bodies so the fixed-slot decode can see them,
+    which means a native 32648-byte body now reaches this decoder. The
+    legacy reader skipped it; a mixed file must still yield its valid
+    bank rather than raising on the native bytes, in either file order.
+    """
+    native = bytes([0x00] * 8 + [0x01]) + bytes(32648 - 9)
+    record = _make_record("Inv020")
+    valid = bytearray(33200)
+    valid[0:415] = _single_block(record)
+    for order, bodies in (
+        ("native-first", [native, bytes(valid)]),
+        ("valid-first", [bytes(valid), native]),
+    ):
+        path = str(tmp_path / f"mixed_{order}.sqs")
+        _write(path, build_sqs(bodies))
+        banks = sqs.read_sqs(path)
+        assert len(banks) == 1
+        assert banks[0].slots[0] == record
+        os.remove(path)
