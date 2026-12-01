@@ -367,3 +367,44 @@ def test_legacy_toml_list_categories_loads_as_list(tmp_path):
     loaded2 = cfg.load_ui_state(str(cfg_path))
     assert loaded2["categories"] == ["Bass", "Lead"]
     assert loaded2["library_autoplay"] is True
+
+
+def test_legacy_categories_migration_is_targeted(tmp_path):
+    # Only the categories value is replaced: comments, scalar neighbours,
+    # unknown tables and their non-scalar values must survive byte for
+    # byte, because the old whole-file rewrite would have dropped them.
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        "# leading comment\n"
+        "channel = 5  # which channel\n"
+        'categories = ["Bass", "Lead"]  # categories\n'
+        "\n"
+        "[unknown]\n"
+        'keep = ["this", "table"]\n',
+        encoding="utf-8",
+    )
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Bass", "Lead"]
+
+    text = cfg_path.read_text(encoding="utf-8")
+    assert "# leading comment" in text
+    assert "channel = 5  # which channel" in text
+    assert "# categories" in text
+    assert "[unknown]" in text
+    assert 'keep = ["this", "table"]' in text
+
+    # The scalar form still round-trips through the loader.
+    assert cfg.load_ui_state(str(cfg_path))["categories"] == ["Bass", "Lead"]
+
+
+def test_legacy_categories_migration_scans_strings_not_brackets(tmp_path):
+    # A bracket inside a quoted category is part of the value, not the
+    # array's end: the scan must not truncate the file mid-list.
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        'categories = ["Bass [A]", "Lead] x", "O\'Neil"]\nchannel = 2\n',
+        encoding="utf-8",
+    )
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Bass [A]", "Lead] x", "O'Neil"]
+    assert "channel = 2" in cfg_path.read_text(encoding="utf-8")

@@ -135,17 +135,107 @@ def load_backup_root(path: Optional[str] = None) -> str:
     return DEFAULT_BACKUP_ROOT
 
 
-def _migrate_legacy_categories(  # noqa: C901
-    path: Optional[str], categories: list[Any]
-) -> None:
+def _replace_top_level_array(text: str, key: str, parsed: str) -> Optional[str]:
+    """Replace one top-level ``key = [...]`` with a TOML string holding it.
+
+    ``parsed`` is the *value* the scalar must carry (the JSON list of
+    categories); it is written with TOML escaping, so a quote inside a
+    category cannot produce a file the parser would refuse. Only the
+    value's own span is replaced: comments, unknown keys, table headers
+    and every other line survive byte for byte, which is why this is a
+    targeted edit rather than a whole-file rewrite.
+
+    A missing, duplicated or unscannable assignment returns ``None`` so
+    the caller can leave the file alone rather than guess at its shape.
+    The search stops at the first table header: a nested ``categories``
+    is not the top-level setting the caller loaded.
+    """
+    import re
+
+    header = re.search(r"(?m)^[ \t]*\[", text)
+    top = text[: header.start()] if header is not None else text
+    pattern = re.compile(rf"(?m)^[ \t]*{re.escape(key)}[ \t]*=[ \t]*")
+    matches = list(pattern.finditer(top))
+    if len(matches) != 1:
+        return None
+    value_start = matches[0].end()
+    if value_start >= len(text) or text[value_start] != "[":
+        return None
+    value_end = _array_end(text, value_start)
+    if value_end is None:
+        return None
+    encoded = json.dumps(parsed)
+    return text[:value_start] + encoded + text[value_end + 1 :]
+
+
+def _string_end(text: str, start: int) -> Optional[int]:
+    """The index just past the TOML string beginning at ``start``.
+
+    Triple-quoted strings are read as one token, and a backslash escapes
+    the next character inside a basic string, so a quote in a category
+    name cannot be mistaken for the value's structure. ``None`` means the
+    string never closes.
+    """
+    if text.startswith('"""', start) or text.startswith("'''", start):
+        quote = text[start : start + 3]
+    else:
+        quote = text[start]
+    i = start + len(quote)
+    n = len(text)
+    while i < n:
+        if quote == '"' and text[i] == "\\":
+            i += 2
+            continue
+        if text.startswith(quote, i):
+            return i + len(quote)
+        i += 1
+    return None
+
+
+def _array_end(text: str, start: int) -> Optional[int]:
+    """The index of the ``]`` closing the array that opens at ``start``.
+
+    Bracket depth is counted outside strings and comments, so a ``]``
+    inside a category name cannot end the scan early. An unterminated
+    string or array returns ``None``: a file this cannot read is not a
+    file to rewrite.
+    """
+    depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch in ('"', "'"):
+            end = _string_end(text, i)
+            if end is None:
+                return None
+            i = end
+            continue
+        if ch == "#":
+            newline = text.find("\n", i)
+            i = n if newline < 0 else newline + 1
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _migrate_legacy_categories(path: Optional[str], categories: list[Any]) -> None:
     """Rewrite a legacy TOML-list categories value as a scalar JSON string.
 
     The shared settings writer refuses files that hold lists, so a legacy
     file with ``categories = [...]`` would block every later update. This
-    one-time migration rewrites the file in place, preserving only scalar
-    key-value pairs and any leading comment lines. A failure is silent:
-    the in-memory load already returned the list, and a later save will
-    retry through the normal path.
+    one-time migration replaces exactly the categories value -- nothing
+    else in the file is rewritten, so comments, unknown scalar keys and
+    table sections are preserved. A failure, or a value it cannot locate
+    unambiguously, is silent: the in-memory load already returned the
+    list, and a later save will retry through the normal path rather than
+    dropping somebody's configuration.
     """
     import tomllib
 
@@ -160,25 +250,13 @@ def _migrate_legacy_categories(  # noqa: C901
         return
     if not isinstance(data.get("categories"), list):
         return
-    data["categories"] = json.dumps(sorted(categories))
-    header = []
-    for line in text.splitlines():
-        if line.startswith("#") or not line.strip():
-            header.append(line)
-        else:
-            break
-    lines = list(header)
-    for key, value in data.items():
-        if isinstance(value, bool):
-            lines.append(f"{key} = {'true' if value else 'false'}")
-        elif isinstance(value, (int, float)):
-            lines.append(f"{key} = {value}")
-        elif isinstance(value, str):
-            lines.append(f"{key} = {json.dumps(value)}")
-        # Tables/lists other than the migrated categories are dropped;
-        # this config only writes scalars.
+    replaced = _replace_top_level_array(
+        text, "categories", json.dumps(sorted(categories))
+    )
+    if replaced is None:
+        return
     try:
-        target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        target.write_text(replaced, encoding="utf-8")
     except OSError:
         return
 
