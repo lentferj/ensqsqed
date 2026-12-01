@@ -10,22 +10,20 @@
 
 """TUI tests for deduplicating the sysex library.
 
-``D`` scans the store on the main thread, reports the duplicate groups, and
-walks them with one confirmation popup per group: keep the best row and
-discard (merge) the others, or skip the group. Everything runs against a
-temporary store and a DemoDevice, so no MIDI port is opened.
+The shared screen's ``D`` is a two-press action: the first press only
+reports the duplicate groups, the second starts the walk, and each group
+gets its own danger confirmation.  Everything runs against a temporary
+store and a DemoDevice, so no MIDI port is opened.
 """
 
 from __future__ import annotations
 
-import os
-
 import pytest
-from textual.widgets import DataTable
+from textual.widgets import Static
 
 from ensqsqed.app import EnsqsqedApp
 from ensqsqed.demo import DemoDevice
-from ensqsqed.library import LibraryScreen
+from ensqsqed.syxdbui import build_library_screen
 from sq import catalog as cat
 from sq import messages as m
 from sq import syxdb
@@ -43,16 +41,23 @@ def device():
     return DemoDevice()
 
 
-async def _open_library(pilot, app):
+async def _open(pilot, app):
+    screen = build_library_screen(app)
+    await app.push_screen(screen)
     await pilot.pause()
-    await pilot.press("L")
-    await pilot.pause()
-    assert type(app.screen).__name__ == "LibraryScreen"
-    return app.screen
+    return screen
 
 
 def _status(screen) -> str:
     return str(screen.query_one("#library-status").content)
+
+
+async def _until(pilot, ready, tries=300):
+    for _ in range(tries):
+        if ready():
+            return
+        await pilot.pause()
+    raise AssertionError("the app never reached the state the test waited for")
 
 
 async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
@@ -91,8 +96,15 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
         source_label="seed",
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        # First press only reports the groups.
+        await pilot.press("D")
+        await pilot.pause()
+        assert type(app.screen).__name__ == "LibraryScreen"
+        assert "duplicate groups" in _status(screen)
+        # Second press starts the walk.
         await pilot.press("D")
         await pilot.pause()
         assert type(app.screen).__name__ == "ConfirmScreen"
@@ -100,13 +112,11 @@ async def test_dedupe_discards_duplicates_into_best(device, tmp_path):
         assert str(best_id) in prompt
         assert str(doomed_id) in prompt
         assert "100% duplicate" in prompt
-        assert "names differ" in prompt
         await pilot.press("y")
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
         text = _status(screen)
-        assert "discarded 1" in text
-        assert "kept 1" in text
+        assert "1 discarded in 1 groups" in text
 
     # Best row survives; doomed row gone.
     assert store.get(doomed_id) is None
@@ -144,8 +154,12 @@ async def test_dedupe_skip_leaves_group_untouched(device, tmp_path):
     )
     before = store.count()
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        await pilot.press("D")
+        await pilot.pause()
+        assert "duplicate groups" in _status(screen)
         await pilot.press("D")
         await pilot.pause()
         assert type(app.screen).__name__ == "ConfirmScreen"
@@ -154,7 +168,7 @@ async def test_dedupe_skip_leaves_group_untouched(device, tmp_path):
         assert type(app.screen).__name__ == "LibraryScreen"
         assert store.count() == before
         text = _status(screen)
-        assert "discarded 0" in text
+        assert "0 discarded in 0 groups" in text
     store.close()
 
 
@@ -176,19 +190,21 @@ async def test_close_refused_while_dedupe_live(device, tmp_path):
         source_label="seed",
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
+        await pilot.press("D")
+        await pilot.pause()
         await pilot.press("D")
         await pilot.pause()
         assert type(app.screen).__name__ == "ConfirmScreen"
         screen.action_close()
         await pilot.pause()
         assert type(app.screen).__name__ == "ConfirmScreen"
-        assert "dedupe in progress" in _status(screen)
+        assert "busy" in _status(screen).lower()
         # Cancel the popup to resume, then close works.
         await pilot.press("escape")
         await pilot.pause()
-        # After stop, finish; screen back to library.
         assert type(app.screen).__name__ == "LibraryScreen"
     store.close()
 
@@ -203,8 +219,9 @@ async def test_no_duplicates_reports_cleanly(device, tmp_path):
         source_label="seed",
     )
     app = EnsqsqedApp(device, catalog=cat.empty(), library=store)
+    app._config_path = str(tmp_path / "config.toml")
     async with app.run_test() as pilot:
-        screen = await _open_library(pilot, app)
+        screen = await _open(pilot, app)
         await pilot.press("D")
         await pilot.pause()
         assert type(app.screen).__name__ == "LibraryScreen"
