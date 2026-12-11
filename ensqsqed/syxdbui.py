@@ -197,13 +197,32 @@ def _import_source(app: Any) -> Callable[[], None]:  # noqa: C901
     return source
 
 
+def _coerce_library(value: Any) -> Any:
+    """Coerce ``value`` into a store for the shared screen.
+
+    A store -- anything with callable ``list_records`` -- passes through
+    unchanged. A path, a ``str`` or an ``os.PathLike``, is opened
+    through this app's :class:`~sq.syxdb.SyxLibrary`, which binds this
+    app's codec so later inserts and captures through the store work;
+    the shared screen's own path coercion would open one without a
+    codec. ``None`` yields the app's default store. Anything else is
+    returned unchanged, and the shared screen reports its own wiring
+    error, so no arbitrary object is ``str()``-ed into a file name.
+    """
+    if value is None:
+        return sq_syxdb.SyxLibrary()
+    if callable(getattr(value, "list_records", None)):
+        return value
+    if isinstance(value, (str, os.PathLike)):
+        return sq_syxdb.SyxLibrary(os.fspath(value))
+    return value
+
+
 def build_library_screen(app: Any) -> LibraryScreen:
     """Construct the shared library screen with this app's seams."""
     _migrate_ui_toggles(getattr(app, "_config_path", None))
 
-    library = getattr(app, "library", None)
-    if library is None:
-        library = sq_syxdb.SyxLibrary()
+    library = _coerce_library(getattr(app, "library", None))
 
     capture_source = EnsCaptureSource(
         getattr(app, "device", None),

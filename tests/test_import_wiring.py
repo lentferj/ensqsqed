@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Callable
 
+import pytest
 from textual.widgets import Checkbox, DataTable, Input, Static
 
 from ensqsqed.app import EnsqsqedApp
@@ -279,6 +280,31 @@ class TestSingleSoundImport:
             target_table = fresh.query_one("#target-table", DataTable)
             assert target_table.get_cell("5", "name") == source.sounds[0].name
             assert "the pane was reread" in _status(app)
+
+    @pytest.mark.parametrize(("remembered", "chosen"), [(True, False), (False, True)])
+    def test_the_reopened_map_keeps_the_chosen_mode(
+        self, tmp_path: Path, remembered: bool, chosen: bool
+    ):
+        """The reopened map starts at the mode the write used, not the default.
+
+        The library's edit-buffer fallback can choose the opposite of the
+        remembered file-import setting; the fresh map must carry that
+        choice, or a later confirmation would store where the user asked
+        not to.
+        """
+        source = importer.read_import(str(_write_dump(tmp_path)))
+        app = _app(DemoDevice())
+        app._import_store_permanently = remembered
+        # The map is the subject here, not the bank read behind it.
+        app._adopt_bank_names = lambda target, names: None
+        pushed: list[SingleImportScreen] = []
+        app.push_screen = lambda screen, callback=None: pushed.append(screen)
+        app.notify_status = lambda message, refused=False: None
+
+        app._reopen_after_import_done(source, "INT", {}, None, True, chosen)
+
+        assert len(pushed) == 1
+        assert pushed[0].store_permanently is chosen
 
     async def test_single_import_options_open_from_config_and_save(
         self, tmp_path: Path

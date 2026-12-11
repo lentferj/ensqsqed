@@ -300,8 +300,15 @@ async def test_cancelling_mode_sends_nothing(device, tmp_path):
     store.close()
 
 
-async def test_ambiguous_source_slot_falls_back_to_single_import(device, tmp_path):
-    """A duplicate/missing source slot falls back to the single-mapping screen."""
+@pytest.mark.parametrize(("downs", "expected"), [(0, False), (1, True)])
+async def test_ambiguous_source_slot_falls_back_to_single_import(
+    device, tmp_path, downs, expected
+):
+    """A duplicate/missing source slot falls back to the single-mapping screen.
+
+    The map opens with the mode just chosen, whatever the remembered file
+    import setting is, and the remembered setting is not rewritten.
+    """
     store = syxdb.SyxLibrary(str(tmp_path / "library.db"))
     store.insert_record(
         _record("A Sound", 0),
@@ -322,8 +329,10 @@ async def test_ambiguous_source_slot_falls_back_to_single_import(device, tmp_pat
     async with app.run_test() as pilot:
         await _open(pilot, app)
         await pilot.press("i")
-        await _choose_mode(pilot, app, downs=0)
+        await _choose_mode(pilot, app, downs=downs)
         await _until(pilot, lambda: type(app.screen).__name__ == "SingleImportScreen")
+        assert app.screen.store_permanently is expected
+        assert app._import_store_permanently is False
     store.close()
 
 

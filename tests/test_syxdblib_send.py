@@ -67,8 +67,8 @@ class FakeApp:
     def library_send(self, screen, writes, *, store_permanently=False):
         self.library_send_calls.append((screen, dict(writes), store_permanently))
 
-    def library_open_single_import(self, screen, records):
-        self.single_import_calls.append((screen, list(records)))
+    def library_open_single_import(self, screen, records, *, store_permanently=False):
+        self.single_import_calls.append((screen, list(records), store_permanently))
 
 
 def make_sender(
@@ -117,15 +117,20 @@ def test_permanent_store_mode():
 
 
 def test_ambiguous_falls_back_to_single_import():
-    sender, app, ask = make_sender(index=0)  # noqa: RUF059
-    sender.send(
-        _bank(
-            SourceRow("One", _sound(0), "sound", slot=2),
-            SourceRow("Two", _sound(1), "sound", slot=2),  # duplicate
+    for index, expected in ((0, False), (1, True)):
+        sender, app, ask = make_sender(index=index)  # noqa: RUF059
+        sender.send(
+            _bank(
+                SourceRow("One", _sound(0), "sound", slot=2),
+                SourceRow("Two", _sound(1), "sound", slot=2),  # duplicate
+            )
         )
-    )
-    assert app.library_send_calls == []
-    assert len(app.single_import_calls) == 1
+        assert app.library_send_calls == []
+        assert len(app.single_import_calls) == 1
+        screen, records, store = app.single_import_calls[0]
+        assert screen == "SCREEN"
+        assert len(records) == 2
+        assert store is expected
 
 
 def test_cancel_does_nothing():

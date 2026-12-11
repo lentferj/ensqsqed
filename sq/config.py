@@ -286,11 +286,20 @@ def _migrate_legacy_categories(path: Optional[str], categories: list[Any]) -> No
     """
     import tomllib
 
-    target = Path(path) if path is not None else Path(_settings.path)
+    target = Path(path) if path is not None else Path(_settings.default_path)
     try:
-        text = target.read_text(encoding="utf-8")
+        raw = target.read_bytes()
     except OSError:
         return
+    # Decode exactly as the shared reader does: a file written by a build
+    # using the locale codec may be CP1252, and a strict UTF-8 read here
+    # would raise where ``Settings.read`` succeeded -- a legacy em dash in
+    # the header would stop the program at startup. The write below is
+    # UTF-8, so this pass repairs the encoding, as the shared writer does.
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
     try:
         data = tomllib.loads(text)
     except Exception:
@@ -433,4 +442,19 @@ def save_ui_state(
         legacy = on_disk.get("categories")
         if isinstance(legacy, list):
             _migrate_legacy_categories(path, legacy)
-        _settings.update(path, **changes)
+        # One key at a time through the public ui-state writer rather than
+        # :meth:`Settings.update`, because this file is shared with the
+        # library screen, whose keys are namespaced (``library.autoplay``).
+        # ``update`` writes every key bare, and TOML reads a bare dotted
+        # key as a table: the toggle then loads as nothing and the next
+        # write is refused for holding tables. ``save_ui_state`` quotes a
+        # dotted key, and spells removal as ``None`` -- the same meaning
+        # the callers of this function already give a ``None`` value.
+        #
+        # ``Settings.save_ui_state(path=None)`` would pick the ui-state
+        # default beside another file, so the settings path is named
+        # explicitly: ``update(path=None)`` writes ``default_path``, and
+        # that is what callers of this function expect.
+        target = path if path is not None else _settings.default_path
+        for key, value in changes.items():
+            _settings.save_ui_state(key, value, target)

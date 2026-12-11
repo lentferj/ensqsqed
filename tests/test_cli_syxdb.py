@@ -27,6 +27,8 @@ from sq import messages as m
 from sq import syxdb
 from sq.syxdb import SyxLibrary
 
+FIXTURE = Path(__file__).parent / "fixtures" / "legacy_v1_library.db"
+
 
 def _record(name: str = "Glide Pad") -> bytes:
     record = bytearray(m.SOUND_BYTES)
@@ -114,6 +116,111 @@ def test_dry_run_inserts_nothing_and_creates_nothing(config_path, tmp_path, caps
     assert "would insert 1" in out
     assert "-> would insert" in out
     assert err == ""
+    assert not Path(db).exists()
+
+
+def test_dry_run_against_an_existing_db_leaves_the_file_unchanged(
+    config_path, tmp_path, capsys
+):
+    db = str(tmp_path / "library.db")
+    Path(db).write_bytes(FIXTURE.read_bytes())
+    before = Path(db).read_bytes()
+
+    # A sound the legacy store already holds, so the dry run reports
+    # against the snapshot's rows instead of inserting into an empty one.
+    seed = tmp_path / "seed.db"
+    seed.write_bytes(FIXTURE.read_bytes())
+    with SyxLibrary(str(seed)) as library:
+        stored = library.get(1)
+        assert stored is not None
+        path = tmp_path / "dup.syx"
+        path.write_bytes(_syx(stored.record))
+
+    # --discard-full, so the duplicate is skipped instead of asked about.
+    code, out, err = _run(
+        capsys,
+        config_path,
+        db,
+        "db-import",
+        str(path),
+        "--dry-run",
+        "--discard-full",
+    )
+    assert code == 0
+    # The snapshot's row 1 is found, so the sound is a duplicate of it.
+    assert "skip: 100% duplicate (sound and FX identical) of row 1" in out
+    assert "would insert 1" not in out
+    assert err == ""
+    # The dry run did not migrate the legacy file in place.
+    assert Path(db).read_bytes() == before
+
+
+def test_dry_run_counts_a_repeated_record_like_a_real_import(
+    config_path, tmp_path, capsys
+):
+    # Two identical records in one file: the first is a would-insert, the
+    # second is a duplicate of the hypothetical row, exactly as the real
+    # import would see it.
+    db = str(tmp_path / "library.db")
+    path = tmp_path / "twice.syx"
+    path.write_bytes(_syx(_record("Glide Pad"), _record("Glide Pad")))
+
+    code, out, err = _run(
+        capsys,
+        config_path,
+        db,
+        "db-import",
+        str(path),
+        "--dry-run",
+        "--discard-full",
+    )
+    assert code == 0
+    assert "would insert 1, skipped 1 full duplicate(s)" in out
+    assert err == ""
+    assert not Path(db).exists()
+
+    # The real import agrees: one row, one full duplicate skipped.
+    real_db = str(tmp_path / "real.db")
+    code, out, err = _run(
+        capsys, config_path, real_db, "db-import", str(path), "--discard-full"
+    )
+    assert code == 0
+    assert "inserted 1, skipped 1 full duplicate(s)" in out
+    assert err == ""
+    with SyxLibrary(real_db) as library:
+        assert library.count() == 1
+
+
+def test_dry_run_sees_hypothetical_rows_across_input_files(
+    config_path, tmp_path, capsys
+):
+    # A second file in the same invocation holds the same record as the
+    # first: it must be skipped as a duplicate of the first file's
+    # hypothetical row, not inserted again.
+    db = str(tmp_path / "library.db")
+    first = tmp_path / "first.syx"
+    second = tmp_path / "second.syx"
+    first.write_bytes(_syx(_record("Glide Pad")))
+    second.write_bytes(_syx(_record("Glide Pad")))
+
+    code, out, err = _run(
+        capsys,
+        config_path,
+        db,
+        "db-import",
+        str(first),
+        str(second),
+        "--dry-run",
+        "--discard-full",
+    )
+    assert code == 0
+    assert err == ""
+    summaries = [line for line in out.splitlines() if ": would insert " in line]
+    assert len(summaries) == 2
+    assert f"{first}: would insert 1, skipped 0 full duplicate(s)" in out
+    assert f"{second}: would insert 0, skipped 1 full duplicate(s)" in out
+    # Only the first file's record is a would-insert.
+    assert out.count("-> would insert") == 1
     assert not Path(db).exists()
 
 

@@ -14,7 +14,7 @@ dependencies = [
     "textual>=0.40",
     "python-rtmidi>=1.4",
     # vinsynlib's sysex-db modules are unreleased; pinned to the adoption branch until the library releases, then this reverts to a version constraint.
-    "vinsynlib @ git+ssh://git@github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt",
+    "vinsynlib @ git+https://github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt",
 ]
 
 [project.optional-dependencies]

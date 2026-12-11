@@ -50,6 +50,25 @@ class FakeDevice:
         self._bank: Dict[int, bytes] = {}
         self.send_calls: List[Dict[int, bytes]] = []
         self.store_calls: List[Dict[int, bytes]] = []
+        self.selected = None
+        self.edit_buffer: Optional[bytes] = None
+        self.select_calls = []
+        self.edit_writes: List[tuple] = []
+
+    def select(self, slot) -> None:
+        self.selected = slot
+        self.select_calls.append(slot)
+        self.edit_buffer = self._bank.get(slot.number - 1)
+
+    def read_current_sound(self, *, timeout=None) -> bytes:
+        assert self.edit_buffer is not None
+        return self.edit_buffer
+
+    def send_sound_current(self, raw, *, verify=False, timeout=None) -> Optional[bytes]:
+        slot = None if self.selected is None else self.selected.number - 1
+        self.edit_writes.append((slot, bytes(raw)))
+        self.edit_buffer = bytes(raw)
+        return self.read_current_sound(timeout=timeout) if verify else None
 
     def read_bank(self, group_id: str, timeout=None) -> Dict[int, bytes]:
         assert group_id == "INT"
@@ -195,14 +214,28 @@ class TestSend:
         _seed(db)
         code, out, _err = _run(capsys, config_path, db, "db-send", "--yes")
         assert code == 0
-        assert device.send_calls, "send primitive not called"
+        assert device.edit_writes, "edit-buffer primitive not called"
+        assert [slot for slot, _raw in device.edit_writes] == list(range(SOUNDS))
         # default: each row into its source_slot
-        sent = device.send_calls[-1]
-        assert sorted(sent) == list(range(SOUNDS))
-        for slot in range(SOUNDS):
-            assert sent[slot] == _record(slot)
+        for slot, raw in device.edit_writes:
+            assert raw == _record(slot)
+        assert device.send_calls == []
         assert "ok" in out
         assert "sent" in out
+
+    def test_edit_buffer_send_leaves_stored_bank_unchanged(
+        self, config_path, tmp_path, device, capsys
+    ):
+        db = str(tmp_path / "lib.db")
+        _seed(db)
+        code, out, _err = _run(capsys, config_path, db, "db-send", "--yes")
+        assert code == 0
+        assert "ok" in out
+        # A type-02 dump lands in the edit buffer, not the stored bank.
+        assert device._bank == {}
+        assert device.send_calls == []
+        assert device.edit_writes == [(slot, _record(slot)) for slot in range(SOUNDS)]
+        assert device.edit_buffer == _record(SOUNDS - 1)
 
     def test_store_permanently_uses_store_primitive(
         self, config_path, tmp_path, device, capsys
@@ -215,6 +248,7 @@ class TestSend:
         assert code == 0
         assert device.store_calls
         assert not device.send_calls
+        assert not device.edit_writes
 
     def test_sound_flag_maps_id_to_destination(
         self, config_path, tmp_path, device, capsys
@@ -233,10 +267,10 @@ class TestSend:
             "--yes",
         )
         assert code == 0
-        sent = device.send_calls[-1]
-        assert set(sent) == {5, 6}
-        assert sent[5] == _record(0)
-        assert sent[6] == _record(1)
+        writes = dict(device.edit_writes)
+        assert set(writes) == {5, 6}
+        assert writes[5] == _record(0)
+        assert writes[6] == _record(1)
 
     def test_filtered_out_id_is_usage_error(
         self, config_path, tmp_path, device, capsys

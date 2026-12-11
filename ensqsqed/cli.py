@@ -189,22 +189,72 @@ def _favorites(args):
     return favmod.Favorites(getattr(args, "favorites", None))
 
 
+def _snapshot_library(path: str) -> Tuple[Any, Callable[[], None]]:
+    """An isolated snapshot of ``path``, as a store.
+
+    The online backup API copies the source's committed content, WAL
+    included, into a temp file; the store is then opened on the copy, so
+    any migration runs only there. Returns the library and a callable
+    that removes the temp directory.
+    """
+    import shutil
+    import sqlite3
+    import tempfile
+
+    from sq import syxdb
+
+    directory = tempfile.mkdtemp(prefix="ensqsqed-snapshot-")
+    try:
+        snapshot = os.path.join(directory, "snapshot.db")
+        source_uri = Path(path).resolve().as_uri() + "?mode=ro"
+        source = sqlite3.connect(source_uri, uri=True)
+        try:
+            target = sqlite3.connect(snapshot)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+        finally:
+            source.close()
+        library = syxdb.SyxLibrary(snapshot)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return library, lambda: shutil.rmtree(directory, ignore_errors=True)
+
+
+def _open_store(path: str, *, create: bool):
+    """Open the store at ``path`` for a command with ``create``.
+
+    ``create`` false and no file there: an empty in-memory store, since
+    there is nothing to compare against and nothing should be written.
+    ``create`` false and a file there: an isolated snapshot, because
+    opening the file would run its migrations in place.
+    """
+    from sq import syxdb
+
+    if path == ":memory:" or create:
+        return syxdb.SyxLibrary(path), None
+    if not os.path.exists(path):
+        return syxdb.SyxLibrary(":memory:"), None
+    return _snapshot_library(path)
+
+
 def _library_store(args, *, create: bool = True):
     """The library at ``--db``, or beside the favourites store.
 
     A dry run asks for ``create=False``: if the file is not there yet there
     is nothing to compare against and nothing should be written, so the
-    comparison runs against an empty in-memory store instead.
+    comparison runs against an empty in-memory store instead. If the
+    file is there, the comparison runs against an isolated snapshot,
+    because opening the file would migrate it in place.
     """
     import contextlib as _contextlib
 
     from sq import syxdb
 
     path = getattr(args, "db", None) or syxdb.default_path()
-    if not create and path != ":memory:" and not os.path.exists(path):
-        library = syxdb.SyxLibrary(":memory:")
-    else:
-        library = syxdb.SyxLibrary(path)
+    library, cleanup = _open_store(path, create=create)
 
     @_contextlib.contextmanager
     def _close():
@@ -212,6 +262,8 @@ def _library_store(args, *, create: bool = True):
             yield library
         finally:
             library.close()
+            if cleanup is not None:
+                cleanup()
 
     return _close()
 
@@ -266,6 +318,18 @@ def _db_import_source(library, args, source, policy, group=None, run=None) -> No
                 _db_warning(sound.index, sound.name, match)
                 warned += 1
         if getattr(args, "dry_run", False):
+            # The store is an isolated snapshot (or :memory:), so writing the
+            # hypothetical row is safe and lets later records in this same
+            # invocation -- same file or a later one -- see it, exactly as the
+            # real import would. Nothing enters the run's undo ledger.
+            library.insert_record(
+                sound.raw,
+                kind=syxdb.SOUND,
+                source_kind=source_kind,
+                source_path=source.path,
+                source_slot=sound.index,
+                source_label=source_label,
+            )
             print(f"  slot {sound.index:03d}  {sound.name}  -> would insert")
             inserted += 1
             continue
@@ -604,14 +668,39 @@ def _cmd_db_capture(device, args) -> int:
     return 1 if failed else 0
 
 
+def _send_edit_buffer(device, assignments: Dict[int, bytes]) -> b.SoundBankWrite:
+    """Load each record into the edit buffer and verify it there.
+
+    A type-02 Single Sound Dump lands in the edit buffer, not the stored
+    bank, so the stored slot is deliberately unchanged. ``verify=True``
+    on :meth:`send_sound_current` sleeps the settle and reads the buffer
+    back -- the only honest read-back for this path.
+    """
+    diff: List[int] = []
+    for slot in sorted(assignments):
+        device.select(banks.slot("INT", slot + 1))
+        record = assignments[slot]
+        readback = device.send_sound_current(record, verify=True)
+        if readback is None or bytes(readback) != bytes(record):
+            diff.append(slot)
+    slots = tuple(sorted(assignments))
+    return b.SoundBankWrite(
+        group="INT",
+        slots_written=slots,
+        verified=not diff,
+        diff_slots=tuple(diff),
+        read_back=None,
+    )
+
+
 def _cmd_db_send(device, args) -> int:
     """Send library sounds to the unit's INT group. **This is a write.**
 
     The stored records become the assignments for the existing write
-    primitives -- ``send_sound_slots`` (edit-buffer send, verified by
-    read-back) or ``store_sound_slots`` (permanent store) -- so there is
-    no second writer here. ``--yes`` is required for a real send; a
-    ``--dry-run`` prints the plan without opening a device.
+    primitives -- ``_send_edit_buffer`` (per-slot edit-buffer loads) or
+    ``store_sound_slots`` (permanent store) -- so there is no second
+    writer here. ``--yes`` is required for a real send; a ``--dry-run``
+    prints the plan without opening a device.
     """
     from sq import banks as _banks
 
@@ -723,7 +812,7 @@ def _cmd_db_send(device, args) -> int:
         if store_permanently:
             result = device.store_sound_slots("INT", assignments)
         else:
-            result = device.send_sound_slots("INT", assignments)
+            result = _send_edit_buffer(device, assignments)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

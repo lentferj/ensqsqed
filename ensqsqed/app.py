@@ -4994,8 +4994,20 @@ class EnsqsqedApp(App):
         self.push_screen(self._wait_screen)
         self._import_worker("library", "INT", writes, None, store_permanently)
 
-    def library_open_single_import(self, screen: Any, records: list) -> None:
-        """Hand off an ambiguous selection to the existing single-slot map."""
+    def library_open_single_import(
+        self,
+        screen: Any,
+        records: list,
+        *,
+        store_permanently: bool = False,
+    ) -> None:
+        """Hand off an ambiguous selection to the existing single-slot map.
+
+        ``store_permanently`` is the library's mode answer, not the app's
+        remembered import setting: the map must open with the choice the
+        user just made.  It travels only as far as this hand-off, so a
+        cancelled map leaves the remembered setting untouched.
+        """
         from sq import importer as _importer
 
         sounds = [
@@ -5009,7 +5021,7 @@ class EnsqsqedApp(App):
         source = _importer.ImportSource(
             path="library", sounds=sounds, device=None, kinds=("syx",)
         )
-        self._import_single_start(source)
+        self._import_single_start(source, store_permanently=store_permanently)
 
     # --- importing ----------------------------------------------------------
 
@@ -5344,16 +5356,25 @@ class EnsqsqedApp(App):
 
     # --- single-sound import ------------------------------------------------
 
-    def _import_single_start(self, source: importer.ImportSource) -> None:
+    def _import_single_start(
+        self,
+        source: importer.ImportSource,
+        store_permanently: Optional[bool] = None,
+    ) -> None:
         """Read Internal and open the single-sound map.
 
         Only Internal accepts a SysEx write.  A card is copied from
         Internal on the front panel, so there is no target choice here.
+        ``store_permanently`` is an optional override for this hand-off
+        alone; ``None`` keeps the remembered import setting.
         """
-        self._single_bank_chosen(source, 0)
+        self._single_bank_chosen(source, 0, store_permanently)
 
     def _single_bank_chosen(
-        self, source: importer.ImportSource, index: Optional[int]
+        self,
+        source: importer.ImportSource,
+        index: Optional[int],
+        store_permanently: Optional[bool] = None,
     ) -> None:
         """Read Internal's names, then open the map."""
         if index is None:
@@ -5371,7 +5392,7 @@ class EnsqsqedApp(App):
             f"Reading {_IMPORT_LABELS[target]}… this can take a minute"
         )
         self.push_screen(self._wait_screen)
-        self._open_single_worker(source, target)
+        self._open_single_worker(source, target, store_permanently)
 
     def _pop_wait(self) -> None:
         """Dismiss the wait modal, if one is up."""
@@ -5385,7 +5406,12 @@ class EnsqsqedApp(App):
             return
 
     @work(thread=True)
-    def _open_single_worker(self, source: importer.ImportSource, target: str) -> None:
+    def _open_single_worker(
+        self,
+        source: importer.ImportSource,
+        target: str,
+        store_permanently: Optional[bool] = None,
+    ) -> None:
         """**MIDI only** -- read Internal's names for the right pane."""
         failure: Optional[BaseException] = None
         names: Optional[Dict[int, str]] = None
@@ -5396,7 +5422,14 @@ class EnsqsqedApp(App):
             failure = exc
         finally:
             self._exchange.release()
-        self._call_from_thread(self._open_single_done, source, target, names, failure)
+        self._call_from_thread(
+            self._open_single_done,
+            source,
+            target,
+            names,
+            failure,
+            store_permanently,
+        )
 
     def _open_single_done(
         self,
@@ -5404,12 +5437,20 @@ class EnsqsqedApp(App):
         target: str,
         names: Optional[Dict[int, str]],
         failure: Optional[BaseException],
+        store_permanently: Optional[bool] = None,
     ) -> None:
         """The bank has been read: open the two-pane map.  Main thread."""
         self._pop_wait()
         if failure is not None:
             self.notify_status(f"import: {failure}", refused=True)
             return
+        # An override belongs to this hand-off only; ``None`` is the
+        # ordinary file-import path and keeps the remembered setting.
+        store = (
+            self._import_store_permanently
+            if store_permanently is None
+            else bool(store_permanently)
+        )
         screen = SingleImportScreen(
             path=source.path,
             summary=source.summary(),
@@ -5420,7 +5461,7 @@ class EnsqsqedApp(App):
             on_preview=self._single_preview,
             on_options_change=self._single_options_changed,
             gate=self._gate,
-            store_permanently=self._import_store_permanently,
+            store_permanently=store,
             autoload_preview=self._import_autoload_preview,
             autoplay_preview=self._import_autoplay_preview,
         )
@@ -5869,7 +5910,7 @@ class EnsqsqedApp(App):
             on_preview=self._single_preview,
             on_options_change=self._single_options_changed,
             gate=self._gate,
-            store_permanently=self._import_store_permanently,
+            store_permanently=store_permanently,
             autoload_preview=self._import_autoload_preview,
             autoplay_preview=self._import_autoplay_preview,
         )

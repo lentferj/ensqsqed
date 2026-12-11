@@ -24,7 +24,7 @@ instrument-specific message layouts stay here; everything generic does not.
 
 ## Git pin
 
-`vinsynlib @ git+ssh://git@github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt`
+`vinsynlib @ git+https://github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt`
 in `pyproject.toml`, because the modules are unreleased. It reverts to a
 version constraint once vinsynlib releases them.
 

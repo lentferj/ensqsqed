@@ -341,7 +341,11 @@ class EnsSender:
                     store_permanently=store_permanently,
                 )
                 return
-            app.library_open_single_import(screen, list(bank.rows))
+            app.library_open_single_import(
+                screen,
+                list(bank.rows),
+                store_permanently=store_permanently,
+            )
 
         ask_mode(choices, answered)
 

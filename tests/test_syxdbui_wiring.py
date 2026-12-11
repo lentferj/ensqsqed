@@ -15,6 +15,7 @@ from ensqsqed.gate import EditGate
 from ensqsqed.syxdblib import EnsCaptureSource, EnsPreviewer, EnsSender
 from ensqsqed.syxdbui import build_library_screen
 from sq import config as cfg
+from sq import messages as m
 from sq import syxdb as sq_syxdb
 from vinsynlib.ui.library import LibraryScreen
 from vinsynlib.ui.work import BusyGate
@@ -63,8 +64,8 @@ class FakeApp:
     def library_send(self, screen, writes, *, store_permanently=False):
         self._last_send = (screen, writes, store_permanently)
 
-    def library_open_single_import(self, screen, records):
-        self._last_single = (screen, records)
+    def library_open_single_import(self, screen, records, *, store_permanently=False):
+        self._last_single = (screen, records, store_permanently)
 
 
 def _make_store(tmp_path: Path) -> sq_syxdb.SyxLibrary:
@@ -104,6 +105,30 @@ def test_build_library_screen_uses_app_library_path(tmp_path):
     screen = build_library_screen(app)
     assert isinstance(screen, LibraryScreen)
     assert screen._library.count() == 1
+    screen._library.close()
+
+
+def test_build_library_screen_coerces_path_into_bound_store(tmp_path):
+    db_path = str(tmp_path / "library.db")
+    app = FakeApp(
+        device=DemoDevice(), library=db_path, config_path=str(tmp_path / "cfg.toml")
+    )
+    screen = build_library_screen(app)
+    # The path is opened through this app's store, so the store carries
+    # this instrument's codec and the shared screen's own path
+    # coercion -- which opens without a codec -- is not the store.
+    assert isinstance(screen._library, sq_syxdb.SyxLibrary)
+    before = screen._library.count()
+    data = bytearray(m.SOUND_BYTES)
+    m.encode_name(data, "Injected Sound")
+    screen._library.insert_record(
+        bytes(data),
+        source_kind="syx",
+        source_path="invented.syx",
+        source_slot=0,
+        source_label="test",
+    )
+    assert screen._library.count() == before + 1
     screen._library.close()
 
 
@@ -353,6 +378,42 @@ def test_categories_save_scalar_and_followup_save_succeeds(tmp_path):
     assert loaded["library_autoplay"] is True
 
 
+def test_save_ui_state_keeps_a_quoted_dotted_library_key(tmp_path):
+    # The shared library screen writes namespaced keys ("library.autoplay")
+    # quoted. A whole-file rewrite that dropped the quoting would make TOML
+    # read the key as a table: the toggle loads as nothing and the next
+    # save is refused for holding tables. Both writers stay in the file.
+    import tomllib
+
+    cfg_path = str(tmp_path / "config.toml")
+    cfg.settings().save_ui_state("library.autoplay", True, cfg_path)
+
+    cfg.save_ui_state(cfg_path, slot_cursor=1)
+    assert cfg.settings().load_ui_bool("library.autoplay", cfg_path) is True
+    assert cfg.load_ui_state(cfg_path)["slot_cursor"] == 1
+
+    cfg.save_ui_state(cfg_path, slot_cursor=2)
+    assert cfg.settings().load_ui_bool("library.autoplay", cfg_path) is True
+    assert cfg.load_ui_state(cfg_path)["slot_cursor"] == 2
+
+    data = tomllib.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    assert data["library.autoplay"] is True
+    assert "library" not in data
+
+
+def test_save_ui_state_without_path_writes_the_settings_file(tmp_path, monkeypatch):
+    # Settings.update(path=None) writes default_path, while
+    # Settings.save_ui_state(path=None) writes a ui-state file beside it;
+    # the wrapper must keep the former file, so it names the settings path.
+    target = tmp_path / "config.toml"
+    monkeypatch.setattr(cfg._settings, "default_path", str(target))
+
+    cfg.save_ui_state(slot_cursor=3)
+    loaded = cfg.load_ui_state()
+    assert loaded["slot_cursor"] == 3
+    assert not (tmp_path / "ui-state.toml").exists()
+
+
 def test_legacy_toml_list_categories_loads_as_list(tmp_path):
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
@@ -367,6 +428,28 @@ def test_legacy_toml_list_categories_loads_as_list(tmp_path):
     loaded2 = cfg.load_ui_state(str(cfg_path))
     assert loaded2["categories"] == ["Bass", "Lead"]
     assert loaded2["library_autoplay"] is True
+
+
+def test_legacy_categories_migrate_on_the_default_path(tmp_path, monkeypatch):
+    # load_ui_state() with no path migrates through the module's settings;
+    # the default-path fallback must read Settings.default_path, not a
+    # `path` attribute Settings does not have, or the migration raises
+    # AttributeError before the file is rewritten.
+    from vinsynlib.config import Settings
+
+    default_path = tmp_path / "config.toml"
+    default_path.write_text('categories = ["Bass"]\n', encoding="utf-8")
+    monkeypatch.setattr(cfg, "_settings", Settings("ensqsqed", str(default_path)))
+
+    loaded = cfg.load_ui_state()
+    assert loaded["categories"] == ["Bass"]
+
+    import json
+    import tomllib
+
+    data = tomllib.loads(default_path.read_text(encoding="utf-8"))
+    assert isinstance(data["categories"], str)
+    assert json.loads(data["categories"]) == ["Bass"]
 
 
 def test_legacy_categories_migration_is_targeted(tmp_path):
@@ -451,3 +534,31 @@ def test_legacy_categories_migration_stops_at_a_real_table(tmp_path):
     data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     assert json.loads(data["categories"]) == ["Top"]
     assert data["section"]["categories"] == ["Nested"]
+
+
+def test_legacy_cp1252_categories_migrates_to_utf8(tmp_path):
+    # The shared reader accepts CP1252 (a locale-codec build wrote it); the
+    # migration must decode the same way or a legacy em dash in the header
+    # raises UnicodeDecodeError on load and the program never starts.
+    import json
+    import tomllib
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_bytes(
+        b"# ensqsqed local config \x97 gitignored, safe to delete.\n"
+        b'categories = ["Bass"]\n'
+    )
+
+    loaded = cfg.load_ui_state(str(cfg_path))
+    assert loaded["categories"] == ["Bass"]
+
+    # The write-back repairs the encoding: the file is now valid UTF-8 and
+    # parses, with categories as a scalar JSON string.
+    text = cfg_path.read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    assert isinstance(data["categories"], str)
+    assert json.loads(data["categories"]) == ["Bass"]
+
+    # The repaired file is no longer wedged: a follow-up save succeeds.
+    cfg.save_ui_state(path=str(cfg_path), slot_cursor=1)
+    assert cfg.load_ui_state(str(cfg_path))["slot_cursor"] == 1
