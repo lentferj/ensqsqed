@@ -343,7 +343,10 @@ def _db_import_source(library, args, source, policy, group=None, run=None) -> No
         )
         inserted += 1
         if run is not None:
-            run.record_insert(row_id)
+            # The ledger keeps the row's identity as well as its id: the
+            # keep-or-revert offer only reverts a row that is still the one
+            # this run inserted, and may have been replaced since.
+            run.record_insert(row_id, library.get(row_id).full_digest)
         print(f"  slot {sound.index:03d}  {sound.name}  -> row {row_id}")
     verb = "would insert" if getattr(args, "dry_run", False) else "inserted"
     print(

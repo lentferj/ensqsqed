@@ -363,11 +363,12 @@ class EnsPreviewer:
 
     The audition is the device's own: its ``audition_notes`` sends the
     note-offs and the CC 123 all-notes-off in a ``finally``, so a
-    mid-phrase failure cannot leave a note hanging. This adapter only
-    decides whether to audition -- the ``autoplay`` seam, read at call
-    time -- and reports honestly in ``played`` whether it happened: a
-    failed audition is not a successful one, and its reason rides
-    ``detail`` without changing the load verdict.
+    mid-phrase failure cannot leave a note hanging. Whether to audition is
+    the caller's choice, carried by ``play`` on every call -- the shared
+    screen passes its own auto-play toggle there. This adapter reports
+    honestly in ``played`` whether it happened: a failed audition is not a
+    successful one, and its reason rides ``detail`` without changing the
+    load verdict.
     """
 
     def __init__(
@@ -378,14 +379,12 @@ class EnsPreviewer:
         busy_gate: Any,
         write_gate: Any = None,
         is_busy: Callable[[], bool] | None = None,
-        autoplay: Callable[[], bool] | None = None,
     ) -> None:
         self._device = device
         self._exchange = exchange
         self._busy_gate = busy_gate
         self._write_gate = write_gate
         self._is_busy = is_busy
-        self._autoplay = autoplay
 
     def _gate_refusal(self) -> str | None:
         """The gate's own sentence, or the locked one when no gate arrived."""
@@ -416,8 +415,8 @@ class EnsPreviewer:
             or (self._exchange is not None and self._exchange.locked())
         )
 
-    def preview(self, record: bytes, kind: str) -> PreviewResult:
-        """Load, read back, classify, and audition when armed."""
+    def preview(self, record: bytes, kind: str, *, play: bool = False) -> PreviewResult:
+        """Load, read back, classify, and audition only when ``play``."""
         record = bytes(record)
         refusal = self._gate_refusal()
         if refusal is not None:
@@ -434,13 +433,13 @@ class EnsPreviewer:
         context = gate if gate is not None else contextlib.nullcontext()
         try:
             with context:
-                return self._load_and_classify(record)
+                return self._load_and_classify(record, play=play)
         except Exception as exc:
             return PreviewResult(PREVIEW_FAILED, str(exc))
         finally:
             self._exchange.release()
 
-    def _load_and_classify(self, record: bytes) -> PreviewResult:
+    def _load_and_classify(self, record: bytes, *, play: bool = False) -> PreviewResult:
         """The load, the read-back and the verdict, inside the busy gate."""
         device = self._device
         device.send_sound_current(record)
@@ -462,7 +461,7 @@ class EnsPreviewer:
             )
         if verdict.outcome != PREVIEW_VERIFIED:
             return verdict
-        if self._autoplay is None or not self._autoplay():
+        if not play:
             return verdict
         try:
             device.audition_notes()

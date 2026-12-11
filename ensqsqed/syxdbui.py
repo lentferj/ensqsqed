@@ -79,18 +79,6 @@ def _migrate_ui_toggles(app_ui_state_path: Any) -> bool:
     return migrated
 
 
-def _autoplay_reader(app_ui_state_path: Any) -> Callable[[], bool]:
-    """The previewer's view of the screen's auto-play toggle."""
-
-    def autoplay() -> bool:
-        if app_ui_state_path is None:
-            return False
-        value = sq_config.settings().load_ui_bool("library.autoplay", app_ui_state_path)
-        return value is True
-
-    return autoplay
-
-
 def _row_note(record: Any, match: Any = None) -> str:
     """The record's digest prefixes."""
     # Resolve digests whether the record is a store row or raw bytes.
@@ -238,7 +226,6 @@ def build_library_screen(app: Any) -> LibraryScreen:
         busy_gate=getattr(app, "_busy_gate", None),
         write_gate=getattr(app, "_gate", None),
         is_busy=lambda: getattr(app, "_busy", False),
-        autoplay=_autoplay_reader(getattr(app, "_config_path", None)),
     )
 
     sender = EnsSender(app)

@@ -35,17 +35,14 @@ import sys
 
 #: The minimum that has the API this project was written against.
 #:
-#: ``0.4.4`` is the version that caps the shared legend at
-#: ``KeyHints.MAX_LINES`` and ends a truncated legend with the ``MORE``
-#: pointer; this app overrides the cap because its legend is longer (see
-#: ``KEY_HINTS`` in :mod:`ensqsqed.app`). ``0.4.2`` added the shared modals
-#: (ConfirmScreen, ReportScreen, RatingFilterScreen, CategoryScreen,
-#: SearchScreen, ChoiceScreen), BusyGate/close_when_idle, UndoLog, KeyHints,
-#: and the canonical legend.
-MINIMUM = (0, 4, 4)
+#: ``0.6.0`` is the release that carries the shared sysex library: the
+#: store, the duplicate policy engine, the browser screen and the ``.sqs``
+#: container reader this app binds to. No earlier release has
+#: ``vinsynlib.syxdb``, so the gate must refuse one.
+MINIMUM = (0, 6, 0)
 
 #: Where to get it; on PyPI since 0.2.0.
-SOURCE = "vinsynlib>=0.4.4"
+SOURCE = "vinsynlib>=0.6.0"
 
 
 def _release_parts(version: str, width: int) -> tuple[int, ...] | None:

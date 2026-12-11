@@ -48,9 +48,10 @@ from typing import List, Optional, Tuple
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import DataTable, Label, Static
+
+from vinsynlib.ui.library import markup_escape
 
 __all__ = ["PRIORITY_SUFFIXES", "FilePickerScreen", "start_folder"]
 

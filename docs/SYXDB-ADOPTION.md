@@ -22,11 +22,11 @@ implementation) stays as written.
 The codec facts (mask over `sq.messages`, golden digests) and the
 instrument-specific message layouts stay here; everything generic does not.
 
-## Git pin
+## Version pin
 
-`vinsynlib @ git+https://github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt`
-in `pyproject.toml`, because the modules are unreleased. It reverts to a
-version constraint once vinsynlib releases them.
+`vinsynlib>=0.6.0` in `pyproject.toml`. 0.6.0 is the release that carries
+the shared sysex library, so the adoption branch pin is gone; the version
+gate in `ensqsqed/entry.py` refuses anything older at start-up.
 
 ## Store migration
 

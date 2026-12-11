@@ -46,9 +46,7 @@ class DeafAudition(DemoDevice):
 _UNSET = object()
 
 
-def make_previewer(
-    device, *, armed=True, write_gate=_UNSET, exchange=None, autoplay=None
-):
+def make_previewer(device, *, armed=True, write_gate=_UNSET, exchange=None):
     if write_gate is _UNSET:
         write_gate = EditGate(armed=armed)
     return EnsPreviewer(
@@ -56,7 +54,6 @@ def make_previewer(
         exchange=exchange if exchange is not None else threading.Lock(),
         busy_gate=BusyGate(),
         write_gate=write_gate,
-        autoplay=autoplay,
     )
 
 
@@ -77,9 +74,9 @@ def test_verified_no_audition():
 
 def test_audition_when_armed():
     device = DemoDevice()
-    previewer = make_previewer(device, autoplay=lambda: True)
+    previewer = make_previewer(device)
     rec = device._banks["INT"][0]
-    result = previewer.preview(rec, "sound")
+    result = previewer.preview(rec, "sound", play=True)
     assert result.outcome == PREVIEW_VERIFIED
     assert result.played is True
     assert len(device.audition_log) == 1
@@ -87,9 +84,9 @@ def test_audition_when_armed():
 
 def test_failed_audition_does_not_change_verdict():
     device = DeafAudition()
-    previewer = make_previewer(device, autoplay=lambda: True)
+    previewer = make_previewer(device)
     rec = device._banks["INT"][0]
-    result = previewer.preview(rec, "sound")
+    result = previewer.preview(rec, "sound", play=True)
     assert result.outcome == PREVIEW_VERIFIED
     assert result.played is False
     assert "audition failed" in result.detail

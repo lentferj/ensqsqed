@@ -11,10 +11,11 @@ requires-python = ">=3.11"
 license = { text = "GPL-2.0-or-later" }
 dependencies = [
     "rich>=13",
-    "textual>=0.40",
-    "python-rtmidi>=1.4",
-    # vinsynlib's sysex-db modules are unreleased; pinned to the adoption branch until the library releases, then this reverts to a version constraint.
-    "vinsynlib @ git+https://github.com/lentferj/vinsynlib.git@sysex-db-lib-adopt",
+    # 0.80 is the floor vinsynlib's UI extra supports; older releases have no
+    # ``textual.markup``, which its escaper exists to avoid needing.
+    "textual>=0.80",
+    "python-rtmidi>=1.5",
+    "vinsynlib>=0.6.0",
 ]
 
 [project.optional-dependencies]

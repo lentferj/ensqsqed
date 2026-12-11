@@ -25,6 +25,7 @@ from sq import catalog as cat
 from sq import favorites as fav
 from sq import messages as m
 from sq import syxdb
+from vinsynlib.ui.library import markup_escape
 from vinsynlib.ui.modals import RatingFilter
 
 
@@ -312,7 +313,11 @@ async def test_a_backslash_before_a_bracket_is_still_literal(device, tmp_path):
         screen = await _open(pilot, app, store)
         detail = screen.query_one("#library-detail")
         text = str(detail.content)
-        assert "a\\[b\\\\" in text
+        # The detail line is markup, so the stored text must go through the
+        # shared escaper exactly once. The escaper doubles backslashes that
+        # precede a bracket on purpose, so the exact escape is what is
+        # pinned here -- a bare value would let the bracket start a tag.
+        assert markup_escape("a\\[b\\") in text
     store.close()
 
 

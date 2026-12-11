@@ -18,7 +18,7 @@ REQUIRED_BITS = (
     "error:",
     "vinsynlib",
     "pip install",
-    "vinsynlib>=0.4.4",
+    "vinsynlib>=0.6.0",
 )
 
 
@@ -60,7 +60,14 @@ def test_the_cli_entry_point_says_the_same_thing(monkeypatch: Any, capsys: Any) 
 def test_an_installed_library_is_reported_healthy(monkeypatch: Any) -> None:
     import vinsynlib
 
-    monkeypatch.setattr(vinsynlib, "__version__", "0.4.4")
+    monkeypatch.setattr(vinsynlib, "__version__", "0.6.0")
+    assert entry._diagnose("ensqsqed") is None
+
+
+def test_a_newer_library_is_also_healthy(monkeypatch: Any) -> None:
+    import vinsynlib
+
+    monkeypatch.setattr(vinsynlib, "__version__", "0.7.3")
     assert entry._diagnose("ensqsqed") is None
 
 
@@ -69,11 +76,13 @@ def test_an_older_library_is_named_rather_than_ignored(
 ) -> None:
     import vinsynlib
 
-    monkeypatch.setattr(vinsynlib, "__version__", "0.0.9")
+    # 0.4.5 is the release before the shared sysex library: it has no
+    # vinsynlib.syxdb, so it is exactly the version the gate must name.
+    monkeypatch.setattr(vinsynlib, "__version__", "0.4.5")
     problem = entry._diagnose("ensqsqed")
     assert problem is not None
-    assert "0.4.4" in problem
-    assert "0.0.9" in problem
+    assert "0.6.0" in problem
+    assert "0.4.5" in problem
 
 
 def test_a_library_that_cannot_report_a_version_reads_as_missing(
@@ -93,8 +102,8 @@ def test_a_library_that_cannot_report_a_version_reads_as_missing(
 
 
 def test_a_pre_release_at_the_floor_is_not_called_too_old() -> None:
-    """A pre-release marker is not a version: ``0.4.4rc1`` is ``0.4.4``."""
-    assert entry._release_parts("0.4.4rc1", 3) == (0, 4, 4)
-    assert entry._release_parts("0.4.4", 3) == (0, 4, 4)
+    """A pre-release marker is not a version: ``0.6.0rc1`` is ``0.6.0``."""
+    assert entry._release_parts("0.6.0rc1", 3) == (0, 6, 0)
+    assert entry._release_parts("0.6.0", 3) == (0, 6, 0)
     # A component without leading digits makes the whole string unusable.
     assert entry._release_parts("0.4.x", 3) is None
