@@ -1015,7 +1015,9 @@ class TestTheUndoDispatch:
         async with app.run_test() as pilot:
             await pilot.pause()
             app._gate.armed = True
-            record = Record("track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW))
+            record = Record(
+                "track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW, PRESET_RAW[0])
+            )
 
             assert app._undo_apply(record) is True
             assert device.sent == [(SEQ_BLOB, PRESET_RAW)]
@@ -1026,11 +1028,63 @@ class TestTheUndoDispatch:
         async with app.run_test() as pilot:
             await pilot.pause()
             app._gate.armed = False
-            record = Record("track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW))
+            record = Record(
+                "track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW, PRESET_RAW[0])
+            )
 
             assert app._undo_apply(record) is False
             assert device.sent == []
             assert app._undo_reason is not None
+
+    async def test_a_record_with_a_matching_slot_sends_the_exact_bytes(
+        self, app: EnsqsqedApp, device: FakeMultiDevice
+    ):
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._gate.armed = True
+            raw = bytearray(PRESET_RAW)
+            raw[0] = 7
+            device.current = CurrentPreset(seq_blob=SEQ_BLOB, preset_raw=bytes(raw))
+            record = Record("track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW, 7))
+
+            assert app._undo_apply(record) is True
+            assert device.sent == [(SEQ_BLOB, PRESET_RAW)]
+
+    async def test_a_record_whose_slot_moved_is_refused_and_stays_on_the_log(
+        self, app: EnsqsqedApp, device: FakeMultiDevice
+    ):
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._gate.armed = True
+            raw = bytearray(PRESET_RAW)
+            raw[0] = (PRESET_RAW[0] + 1) % PRESET_COUNT
+            device.current = CurrentPreset(seq_blob=SEQ_BLOB, preset_raw=bytes(raw))
+            record = Record(
+                "track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW, PRESET_RAW[0])
+            )
+            app._undo_log.push(record)
+
+            app.action_undo()
+
+            assert await _wait(lambda: app._undo_reason is not None, pilot)
+            assert device.sent == []
+            assert len(app._undo_log) == 1
+            reason = app._undo_reason or ""
+            assert f"P{raw[0]:02d} is selected" in reason
+            assert f"belongs to P{PRESET_RAW[0]:02d}" in reason
+
+    async def test_a_record_with_no_slot_is_refused(
+        self, app: EnsqsqedApp, device: FakeMultiDevice
+    ):
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app._gate.armed = True
+            record = Record("track 1 volume 50→49", (SEQ_BLOB, PRESET_RAW, None))
+
+            assert app._undo_apply(record) is False
+            assert device.sent == []
+            assert app._undo_reason is not None
+            assert "does not say which preset slot" in app._undo_reason
 
     async def test_a_favourite_record_is_undone(
         self, device: FakeMultiDevice, tmp_path
@@ -1161,6 +1215,31 @@ class TestTheUndoFromTheEditor:
             await pilot.press("Z")
             assert await _wait(lambda: len(device.sent) == 2, pilot)
             # The whole original 216 bytes go back.
+            assert device.sent[1] == (SEQ_BLOB, PRESET_RAW)
+
+    async def test_the_m_path_records_the_slot_from_the_address_byte(
+        self, app: EnsqsqedApp, device: FakeMultiDevice
+    ):
+        """`m` reads the unit's current preset, which has no recorded slot.
+
+        The unit rewrites the preset's byte 0 to the selected slot, so the
+        ordinary ``m`` → edit → ``z`` path must still undo without the
+        user picking the preset out of the list first.
+        """
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("w")
+            await pilot.pause()
+            await pilot.press("m")
+            assert await _wait(lambda: app._multi_screen is not None, pilot)
+            screen = app._multi_screen
+            assert screen is not None
+            assert app._edit_slot is None
+            await _open_mix_view(screen, pilot)
+            await pilot.press("minus")
+            assert await _wait(lambda: len(device.sent) == 1, pilot)
+            await pilot.press("z")
+            assert await _wait(lambda: len(device.sent) == 2, pilot)
             assert device.sent[1] == (SEQ_BLOB, PRESET_RAW)
 
     async def test_the_gate_is_asked_again_when_the_undo_is_pressed(

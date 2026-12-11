@@ -86,19 +86,103 @@ def settings() -> Settings:
     return _settings
 
 
+#: Dotted ui-state keys this application shares with the shared library
+#: screen. They must stay quoted scalars in the file: bare, TOML reads
+#: ``library.autoplay`` as a table, so the toggle stops loading and the
+#: next ui-state save is refused for holding tables.
+_DOTTED_LIBRARY_KEYS = ("library.autopreview", "library.autoplay")
+
+_BARE_DOTTED_LIBRARY_KEY = re.compile(
+    r"^([ \t]*)("
+    + "|".join(re.escape(key) for key in _DOTTED_LIBRARY_KEYS)
+    + r")([ \t]*=)"
+)
+
+
+def _requote_dotted_library_keys(path: Optional[str] = None) -> None:
+    """Quote any bare dotted library keys in the settings file.
+
+    Reads the file as text (UTF-8, falling back to CP1252 the way the
+    categories migration does) and, for each line whose key is one of
+    :data:`_DOTTED_LIBRARY_KEYS` without quotes, quotes just the key.
+    The value text and every other byte -- comments, ordering, blank
+    lines -- are left untouched, and the file is written back only when
+    something changed. Best effort: an :class:`OSError` is swallowed.
+    """
+    target = Path(path) if path is not None else Path(_settings.default_path)
+    try:
+        raw = target.read_bytes()
+    except OSError:
+        return
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("cp1252", errors="replace")
+    lines = []
+    changed = False
+    for line in text.splitlines(keepends=True):
+        match = _BARE_DOTTED_LIBRARY_KEY.match(line)
+        if match is None:
+            lines.append(line)
+            continue
+        lines.append(
+            f'{match.group(1)}"{match.group(2)}"{match.group(3)}{line[match.end() :]}'
+        )
+        changed = True
+    if not changed:
+        return
+    try:
+        target.write_text("".join(lines), encoding="utf-8")
+    except OSError:
+        return
+
+
 #: Module-level aliases, so every existing call site reads the same as it
 #: did before: ``config.load_channel(path)``.
 load_channel = _settings.load_channel
-save_channel = _settings.save_channel
 load_last_port = _settings.load_port
-save_last_port = _settings.save_port
 load_last_recv_port = _settings.load_recv_port
-save_last_recv_port = _settings.save_recv_port
 load_device_id = _settings.load_device_id
-save_device_id = _settings.save_device_id
-#: Both ports at once, in one write. What the connection policy saves after a
-#: sweep: a half-written pair is a pair where the second half is lost.
-save_ports = _settings.save_ports
+
+
+def save_channel(channel: int, path: Optional[str] = None) -> None:
+    """Remember the channel, keeping dotted library keys quoted scalars."""
+    _requote_dotted_library_keys(path)
+    _settings.save_channel(channel, path)
+    _requote_dotted_library_keys(path)
+
+
+def save_last_port(port: str, path: Optional[str] = None) -> None:
+    """Remember the output port, keeping dotted library keys quoted."""
+    _requote_dotted_library_keys(path)
+    _settings.save_port(port, path)
+    _requote_dotted_library_keys(path)
+
+
+def save_last_recv_port(port: str, path: Optional[str] = None) -> None:
+    """Remember the input port, keeping dotted library keys quoted."""
+    _requote_dotted_library_keys(path)
+    _settings.save_recv_port(port, path)
+    _requote_dotted_library_keys(path)
+
+
+def save_device_id(device_id: int, path: Optional[str] = None) -> None:
+    """Remember the device id, keeping dotted library keys quoted."""
+    _requote_dotted_library_keys(path)
+    _settings.save_device_id(device_id, path)
+    _requote_dotted_library_keys(path)
+
+
+def save_ports(send_port: str, recv_port: str, path: Optional[str] = None) -> None:
+    """Remember both ports at once, in one write.
+
+    What the connection policy saves after a sweep: a half-written pair
+    is a pair where the second half is lost. Dotted library keys are
+    kept quoted scalars either side of the write.
+    """
+    _requote_dotted_library_keys(path)
+    _settings.save_ports(send_port, recv_port, path)
+    _requote_dotted_library_keys(path)
 
 
 def load_port_pair(path: Optional[str] = None) -> Optional[Tuple[str, str]]:

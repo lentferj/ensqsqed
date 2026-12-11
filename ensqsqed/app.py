@@ -2531,7 +2531,7 @@ class EnsqsqedApp(App):
             # worker, inside the busy gate, so the send is one exchange
             # with the rest of the batch and nothing can land between
             # the write and its read-back.
-            return self._restore_preset(payload[0], payload[1])
+            return self._restore_preset(payload[0], payload[1], payload[2])
         kind = payload.get("kind", "unknown")
         if kind == "favourite":
             # toggle is its own inverse: it flips the active flag and restores
@@ -2557,12 +2557,22 @@ class EnsqsqedApp(App):
             return True
         return False
 
-    def _restore_preset(self, seq_blob: bytes, preset_raw: bytes) -> bool:
+    def _restore_preset(
+        self, seq_blob: bytes, preset_raw: bytes, slot: Optional[int]
+    ) -> bool:
         """Put the unit's Edit Preset back to the bytes it held before.
 
         **The whole preset goes back**, which is the only thing this
         protocol can do and the reason the undo record carries the whole
         of it: the unit takes a complete preset or nothing.
+
+        **The record knows its slot, and the unit has to be on it.**  A
+        send writes into whatever slot is selected, so an undo made after
+        a preset change would otherwise put the old preset into the
+        newly selected slot.  The slot is read from the unit's own
+        current preset -- its first byte -- and a mismatch is refused
+        rather than walked to: moving the selection on an undo would be
+        its own surprise.
 
         **The gate is asked here too**, because an undo is a write.  The
         change it undoes went out through the gate, but the gate can
@@ -2571,6 +2581,32 @@ class EnsqsqedApp(App):
         gate refuses, and the record stays on the log, because the
         preset it holds is still the one the unit has.
         """
+        if slot is None:
+            self._undo_reason = (
+                "the undo record does not say which preset slot it belongs "
+                "to; load the preset from the list with p and edit it again"
+            )
+            return False
+        try:
+            current = self.device.read_current_preset()
+        except _BRIDGE_ERRORS as exc:
+            self._undo_reason = str(exc)
+            return False
+        current_slot = current.preset_raw[0] if current.preset_raw else None
+        if current_slot != slot:
+            if current_slot is None:
+                self._undo_reason = (
+                    f"the unit did not say which preset is selected; the "
+                    f"undo record belongs to P{slot:02d} — select "
+                    f"P{slot:02d} and press z again"
+                )
+            else:
+                self._undo_reason = (
+                    f"P{current_slot:02d} is selected; the undo record "
+                    f"belongs to P{slot:02d} — select P{slot:02d} and "
+                    f"press z again"
+                )
+            return False
         if not self._gate.armed:
             self._undo_reason = self._gate.refuse("the undo")
             return False
@@ -4372,7 +4408,16 @@ class EnsqsqedApp(App):
         before = self._edit_snapshot
         raw = before.to_bytes() if before is not None else self._edit_preset_raw
         if raw is not None:
-            self._undo_log.push(Record(description, (self._edit_seq_blob, raw)))
+            # A preset read from the unit has no recorded slot -- the unit
+            # does not say which location it is on -- but its own address
+            # byte does: the unit rewrites byte 0 to the selected slot, and
+            # that is the same rule `_slot_of_edit_preset` already uses.
+            # A preset loaded out of a dump always carries `_edit_slot`, so
+            # this fallback cannot mistake a dump's sequence number for one.
+            slot = self._edit_slot
+            if slot is None and len(raw) == 168 and 0 <= raw[0] < 80:
+                slot = raw[0]
+            self._undo_log.push(Record(description, (self._edit_seq_blob, raw, slot)))
         self._edit_snapshot = Preset.from_bytes(sent_raw)
         self._edit_dirty = True
         self._tell_screen(
@@ -5486,10 +5531,19 @@ class EnsqsqedApp(App):
         )
 
     def _single_preview(self, index: int, autoplay: bool) -> None:
-        """Load one source sound into the edit buffer, optionally audition it."""
+        """Load one source sound into the edit buffer, optionally audition it.
+
+        A preview is a write: it sends a Single Sound Dump into the unit's
+        edit buffer (and may audition notes).  It therefore obeys the same
+        write gate as every other send -- a locked gate refuses it here,
+        on the map's status line, with the user's place in the map kept.
+        """
         source = self._single_import_source
         screen = self._single_import_screen
         if source is None or screen is None:
+            return
+        if not self._gate.armed:
+            screen.preview_failed(self._gate.refuse("the preview"))
             return
         raw = next((sound.raw for sound in source.sounds if sound.index == index), None)
         if raw is None:

@@ -1280,21 +1280,39 @@ def _cmd_backup(device, args) -> None:
 
         return
 
-    # Determine output (per-group path)
-    out_file = args.out
-    if out_file is None:
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        if len(groups) == 1:
-            out_file = os.path.join(
-                backup_root, f"{groups[0].lower()}_{content}_{stamp}.syx"
-            )
-        else:
-            out_file = os.path.join(backup_root, f"all_{stamp}.syx")
+    # Determine the (group, kind) outputs, in order.
+    outputs = []
+    for group in groups:
+        if content in ("sounds", "all"):
+            outputs.append((group, "sounds"))
+        if content in ("presets", "all"):
+            outputs.append((group, "presets"))
 
-    # Ensure output has correct extension
-    if out_format == "midi":
-        base, _ = os.path.splitext(out_file)
-        out_file = base + ".mid"
+    def output_file(group: str, kind: str) -> str:
+        """The file for one (group, kind) result.
+
+        Exactly one group and one kind keeps the plain --out path (or
+        the existing default name); otherwise the group id and the
+        kind are inserted before the extension.
+        """
+        if len(outputs) == 1:
+            if args.out is not None:
+                path = args.out
+            else:
+                path = os.path.join(
+                    backup_root, f"{groups[0].lower()}_{kind}_{stamp}.syx"
+                )
+            if out_format == "midi":
+                path = os.path.splitext(path)[0] + ".mid"
+            return path
+        ext = "mid" if out_format == "midi" else "syx"
+        if args.out is not None:
+            directory = os.path.dirname(args.out)
+            stem = os.path.splitext(args.out)[0]
+        else:
+            directory = backup_root
+            stem = f"all_{stamp}"
+        return os.path.join(directory, f"{stem}_{group.lower()}_{kind}.{ext}")
 
     successful = 0
     failed = 0
@@ -1310,9 +1328,10 @@ def _cmd_backup(device, args) -> None:
                         device=device.channel,
                     )
                     wire = frame if out_format == "syx" else _smf_from_frames([frame])
-                    _write_file(out_file, wire)
+                    path = output_file(group, "sounds")
+                    _write_file(path, wire)
                     successful += 1
-                    print(f"backed up {group} sounds to {out_file} ({len(data)} bytes)")
+                    print(f"backed up {group} sounds to {path} ({len(data)} bytes)")
                 except (ValueError, Exception) as e:
                     failed += 1
                     print(f"failed to backup {group} sounds: {e}", file=sys.stderr)
@@ -1326,11 +1345,10 @@ def _cmd_backup(device, args) -> None:
                         device=device.channel,
                     )
                     wire = frame if out_format == "syx" else _smf_from_frames([frame])
-                    _write_file(out_file, wire)
+                    path = output_file(group, "presets")
+                    _write_file(path, wire)
                     successful += 1
-                    print(
-                        f"backed up {group} presets to {out_file} ({len(data)} bytes)"
-                    )
+                    print(f"backed up {group} presets to {path} ({len(data)} bytes)")
                 except ValueError as e:
                     failed += 1
                     print(f"failed to backup {group} presets: {e}", file=sys.stderr)
@@ -1339,12 +1357,13 @@ def _cmd_backup(device, args) -> None:
         failed += 1
         print(f"backup error: {e}", file=sys.stderr)
 
-    if content in ("presets", "all"):
+    if content in ("presets", "all") and outputs:
         labels_source = preset_labels.default_path()
         if os.path.exists(labels_source):
             labels = preset_labels.load(labels_source)
+            first_path = output_file(*outputs[0])
             labels_file = os.path.join(
-                os.path.dirname(out_file) or ".",
+                os.path.dirname(first_path) or ".",
                 f"preset_labels_{stamp}.json",
             )
             preset_labels.save(labels, labels_file)
@@ -1354,6 +1373,36 @@ def _cmd_backup(device, args) -> None:
         print(f"backup complete: {successful} success, {failed} failed")
     else:
         print(f"backup failed: {failed} error(s)", file=sys.stderr)
+
+
+def preset_already_held(current: b.CurrentPreset, loaded: PresetFile) -> bool:
+    """Whether the unit already holds everything a dump of the file writes.
+
+    A single-preset dump carries both the sequence data and the preset's
+    bytes into the unit's working buffer, so both count: the sequence
+    blobs must be identical, and every preset byte outside
+    :data:`sq.bridge.UNIT_KEPT_OFFSETS` -- the name, the address bytes
+    and the per-track program/sustain bytes, which the unit keeps for
+    itself -- must match.  A difference anywhere else, including the
+    effect block (152-162) and the pile (144-151), is a real difference
+    and is not a no-op.
+
+    A preset payload that is not 168 bytes cannot be compared byte for
+    byte, so it is reported as *not* held: the send then runs and lets
+    the unit's own checks produce the message rather than this helper
+    raising.
+    """
+    if (
+        len(current.preset_raw) != b.PRESET_BYTES
+        or len(loaded.preset_raw) != b.PRESET_BYTES
+        or current.seq_blob != loaded.seq_blob
+    ):
+        return False
+    return all(
+        current.preset_raw[index] == loaded.preset_raw[index]
+        for index in range(b.PRESET_BYTES)
+        if index not in b.UNIT_KEPT_OFFSETS
+    )
 
 
 def _cmd_restore(device, args) -> None:
@@ -1439,9 +1488,22 @@ def _cmd_restore(device, args) -> None:
                 existing = device.read_internal_bank()
                 assignments = {sound.index: sound.raw for sound in source.sounds}
                 merged = importer.merge_bank(existing, assignments)
-                device.send_sound_bank("INT", merged)
+                result = device.send_sound_bank("INT", merged)
             except Exception as exc:
                 raise SystemExit(f"error: restore failed: {exc}") from None
+            diff_slots = tuple(getattr(result, "diff_slots", ()))
+            verified = getattr(result, "verified", False)
+            if not verified or diff_slots:
+                preview = ", ".join(f"{slot:02d}" for slot in diff_slots[:8])
+                if len(diff_slots) > 8:
+                    preview += ", …"
+                if diff_slots:
+                    detail = f"{len(diff_slots)} differing slot(s): {preview}"
+                else:
+                    detail = "write could not be verified (no differing slots reported)"
+                raise SystemExit(
+                    "error: restore failed: the unit did not take the bank; " + detail
+                )
             print(
                 f"restored {source.summary()} into Internal (RAM) — press "
                 "SAVE SOUND on the unit to store it; copy to a card from "
@@ -1471,10 +1533,10 @@ def _cmd_restore(device, args) -> None:
             print("nothing sent")
             return
     current = device.read_current_preset()
-    if not b.preset_needs_write(current.preset_raw, loaded.preset_raw):
+    if preset_already_held(current, loaded):
         print(
-            "the selected slot already matches the file in every byte a dump "
-            "can write; nothing sent."
+            "the selected slot already holds the file in every byte a dump "
+            "can write, sequence data included; nothing sent."
         )
         return
     try:
@@ -1864,11 +1926,10 @@ def _smf_from_frames(frames: Sequence[bytes]) -> bytes:
 
     events = bytearray()
     for frame in frames:
-        if frame and frame[0] == 0xF0 and frame[-1] == 0xF7:
-            payload = frame[1:-1]
-        else:
-            payload = frame
-        events += b"\x00" + b"\xf0" + _varlen(len(payload)) + payload + b"\xf7"
+        payload = frame[1:] if frame and frame[0] == 0xF0 else frame
+        if not payload.endswith(b"\xf7"):
+            payload += b"\xf7"
+        events += b"\x00" + b"\xf0" + _varlen(len(payload)) + payload
     events += b"\x00\xff\x2f\x00"
 
     header = (
@@ -2254,7 +2315,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help=(
             "write the backup to FILE (default: stamp-named file under "
-            "backup-root from config)"
+            "backup-root from config); with more than one group or content "
+            "kind, the group and kind are added to the name so no result "
+            "overwrites another"
         ),
     )
     sp.add_argument(

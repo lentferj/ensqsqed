@@ -386,6 +386,63 @@ class TestSingleSoundImport:
             assert stores == []
             assert "not stored" in preview_status()
 
+    async def test_preview_is_refused_while_the_write_gate_is_locked(
+        self, tmp_path: Path
+    ):
+        path = _write_dump(tmp_path)
+        source = importer.read_import(str(path))
+        demo = DemoDevice()
+        sends = []
+        auditions = []
+
+        def send_current(raw, verify=False):
+            sends.append(bytes(raw))
+
+        def audition_notes(**kwargs):
+            auditions.append(kwargs)
+
+        demo.send_sound_current = send_current
+        demo.audition_notes = audition_notes
+        app = _app(demo)
+        async with app.run_test() as pilot:
+            # No ``w``: the gate stays locked while the map is opened.
+            await pilot.pause()
+            app._import_folder = str(tmp_path)
+            await _choose_kind(app, pilot, 1)
+            await _pick_file(app, pilot, path)
+            assert await _wait(
+                lambda: isinstance(app.screen, SingleImportScreen), pilot
+            )
+            screen = app.screen
+            assert isinstance(screen, SingleImportScreen)
+
+            def preview_status():
+                return str(screen.query_one(".status", Static).content)
+
+            # Autoplay on, so an ungated preview would audition as well.
+            screen.query_one(f"#{AUTOPLAY_CHECKBOX_ID}", Checkbox).value = True
+            await pilot.pause()
+
+            await pilot.press("l")
+            assert await _wait(
+                lambda: "write gate is locked" in preview_status(), pilot
+            )
+            assert app._gate.armed is False
+            assert app._gate.refuse("the preview") in preview_status()
+            assert sends == []
+            assert auditions == []
+            # The map is still here; the user's place in it is not lost.
+            assert app.screen is screen
+
+            await pilot.press("w")
+            await pilot.pause()
+            assert app._gate.armed is True
+            await pilot.press("l")
+            assert await _wait(lambda: len(sends) == 1, pilot)
+            assert sends == [source.sounds[0].raw]
+            assert await _wait(lambda: len(auditions) == 1, pilot)
+            assert "notes played" in preview_status()
+
     async def test_the_permanent_store_option_calls_the_store_primitive(
         self, tmp_path: Path
     ):

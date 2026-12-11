@@ -861,7 +861,12 @@ sqcli send preset-current.syx --yes   # WRITE it into the unit's selected slot
 
 `sqcli backup`/`restore` are the command-line side of the backup screen
 (`b`); `sqcli send` refuses a whole-memory dump — take a single slot
-out with `sqcli multi --preset N --out slot-N.syx` first.
+out with `sqcli multi --preset N --out slot-N.syx` first. With more than
+one group, or with `--content all`, each result gets its own file:
+`--out banks.syx` becomes `banks_int_sounds.syx`,
+`banks_int_presets.syx` and so on, because a single path would let the
+last result overwrite the earlier ones. One group and one kind still
+writes exactly the `--out` path.
 
 ## What it knows
 

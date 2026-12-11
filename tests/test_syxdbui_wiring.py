@@ -401,6 +401,97 @@ def test_save_ui_state_keeps_a_quoted_dotted_library_key(tmp_path):
     assert "library" not in data
 
 
+def _seed_dotted_autoplay(tmp_path):
+    cfg_path = str(tmp_path / "config.toml")
+    cfg.settings().save_ui_state("library.autoplay", True, cfg_path)
+    cfg.save_ui_state(cfg_path, slot_cursor=1)
+    return cfg_path
+
+
+def _assert_dotted_autoplay_survived(cfg_path):
+    import tomllib
+
+    assert cfg.settings().load_ui_bool("library.autoplay", cfg_path) is True
+    data = tomllib.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    assert data["library.autoplay"] is True
+    assert "library" not in data
+    # The next ui-state save must not be refused for holding tables.
+    cfg.save_ui_state(cfg_path, slot_cursor=2)
+    assert cfg.settings().load_ui_bool("library.autoplay", cfg_path) is True
+    assert cfg.load_ui_state(cfg_path)["slot_cursor"] == 2
+
+
+def test_save_channel_keeps_a_quoted_dotted_library_key(tmp_path):
+    cfg_path = _seed_dotted_autoplay(tmp_path)
+
+    cfg.save_channel(10, cfg_path)
+
+    _assert_dotted_autoplay_survived(cfg_path)
+    assert cfg.load_channel(cfg_path) == 10
+
+
+def test_save_last_port_keeps_a_quoted_dotted_library_key(tmp_path):
+    cfg_path = _seed_dotted_autoplay(tmp_path)
+
+    cfg.save_last_port("Some Port", cfg_path)
+
+    _assert_dotted_autoplay_survived(cfg_path)
+    assert cfg.load_last_port(cfg_path) == "Some Port"
+
+
+def test_save_last_recv_port_keeps_a_quoted_dotted_library_key(tmp_path):
+    cfg_path = _seed_dotted_autoplay(tmp_path)
+
+    cfg.save_last_recv_port("Some Input Port", cfg_path)
+
+    _assert_dotted_autoplay_survived(cfg_path)
+    assert cfg.load_last_recv_port(cfg_path) == "Some Input Port"
+
+
+def test_save_ports_keeps_a_quoted_dotted_library_key(tmp_path):
+    cfg_path = _seed_dotted_autoplay(tmp_path)
+
+    cfg.save_ports("Out Port", "In Port", cfg_path)
+
+    _assert_dotted_autoplay_survived(cfg_path)
+    assert cfg.load_port_pair(cfg_path) == ("Out Port", "In Port")
+
+
+def test_save_device_id_keeps_a_quoted_dotted_library_key(tmp_path):
+    cfg_path = _seed_dotted_autoplay(tmp_path)
+
+    cfg.save_device_id(12, cfg_path)
+
+    _assert_dotted_autoplay_survived(cfg_path)
+    assert cfg.load_device_id(cfg_path) == 12
+
+
+def test_bare_dotted_library_key_is_repaired_by_save_channel(tmp_path):
+    import tomllib
+
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        "# ensqsqed local config - gitignored, safe to delete.\n"
+        "library.autoplay = true\n"
+        "library.autopreview = false\n",
+        encoding="utf-8",
+    )
+
+    cfg.save_channel(10, str(cfg_path))
+
+    assert cfg.settings().load_ui_bool("library.autoplay", str(cfg_path)) is True
+    assert cfg.settings().load_ui_bool("library.autopreview", str(cfg_path)) is False
+    data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+    assert data["library.autoplay"] is True
+    assert data["library.autopreview"] is False
+    assert "library" not in data
+
+    # The repaired file is writable again: this save is not refused.
+    cfg.save_ui_state(str(cfg_path), slot_cursor=2)
+    assert cfg.settings().load_ui_bool("library.autoplay", str(cfg_path)) is True
+    assert cfg.load_ui_state(str(cfg_path))["slot_cursor"] == 2
+
+
 def test_save_ui_state_without_path_writes_the_settings_file(tmp_path, monkeypatch):
     # Settings.update(path=None) writes default_path, while
     # Settings.save_ui_state(path=None) writes a ui-state file beside it;
