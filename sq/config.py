@@ -132,7 +132,7 @@ def _requote_dotted_library_keys(path: Optional[str] = None) -> None:
     if not changed:
         return
     try:
-        target.write_text("".join(lines), encoding="utf-8")
+        target.write_text("".join(lines), encoding="utf-8", newline="")
     except OSError:
         return
 
@@ -396,7 +396,7 @@ def _migrate_legacy_categories(path: Optional[str], categories: list[Any]) -> No
     if replaced is None:
         return
     try:
-        target.write_text(replaced, encoding="utf-8")
+        target.write_text(replaced, encoding="utf-8", newline="")
     except OSError:
         return
 

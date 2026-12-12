@@ -441,7 +441,9 @@ class TestSingleSoundImport:
             assert await _wait(lambda: len(sends) == 1, pilot)
             assert sends == [source.sounds[0].raw]
             assert await _wait(lambda: len(auditions) == 1, pilot)
-            assert "notes played" in preview_status()
+            # The status is written after the audition hand-off lands on
+            # the main thread; wait for the text, not just the side effect.
+            assert await _wait(lambda: "notes played" in preview_status(), pilot)
 
     async def test_the_permanent_store_option_calls_the_store_primitive(
         self, tmp_path: Path
