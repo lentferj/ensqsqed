@@ -81,9 +81,10 @@ ignore = [
 max-complexity = 10
 
 [tool.ruff.lint.isort]
-# vinsynlib is a sibling checkout, not a published package, so ruff cannot
-# tell it from third-party. Saying so keeps this project's own imports in
-# one block instead of splitting the family's code away from them.
+# vinsynlib is this family's shared library, developed alongside this
+# project, so ruff cannot tell it from third-party. Saying so keeps this
+# project's own imports in one block instead of splitting the family's
+# code away from them.
 known-first-party = ["sq", "ensqsqed", "vinsynlib"]
 
 # Existing findings only. A new file, or a new occurrence in a file not listed
