@@ -29,7 +29,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # GitHub's arm64 macOS pool is capacity-constrained and cancels
+        # queued jobs without running them; use the Intel macOS runner.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
         python: ["3.11", "3.12", "3.13"]
 
     steps:
