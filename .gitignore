@@ -25,3 +25,7 @@ config.toml
 
 # Local agent workspace and planning prompts; not project source.
 .opencode/
+
+# Local AI assistant instructions and orchestration files.
+/PROMPT-ensqsqed-parity.md
+/docs/SYXDB_PROMPT.md
